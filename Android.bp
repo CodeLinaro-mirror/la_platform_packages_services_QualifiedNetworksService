@@ -12,9 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 package {
+    default_team: "trendy_team_fwk_telephony",
     default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+genrule {
+    name: "statslog-qns-java-gen",
+    tools: ["stats-log-api-gen"],
+    cmd: "$(location stats-log-api-gen) --java $(out) --module qns --javaPackage com.android.telephony.qns.stats --javaClass QnsStatsLog --worksource",
+    out: ["com/android/telephony/qns/stats/QnsStatsLog.java"],
 }
 
 android_app {
@@ -25,6 +32,13 @@ android_app {
     srcs: [
         "src/**/*.java",
         "src/**/I*.aidl",
+        ":statslog-qns-java-gen",
+    ],
+
+    static_libs: [
+        "androidx.appcompat_appcompat",
+        "androidx.browser_browser",
+        "TelephonyStatsLib",
     ],
 
     libs: [
@@ -37,10 +51,13 @@ android_app {
 
     plugins: ["auto_value_plugin"],
 
-    required: ["privapp-permlist_com.android.telephony.qns.xml"],
+    required: [
+        "privapp-permissions_com.android.telephony.qns",
+    ],
+
     apex_available: [
         "//apex_available:platform",
-        "com.android.telephonymodules",
+        "com.android.telephony2",
     ],
 
     owner: "google",
@@ -49,13 +66,12 @@ android_app {
 }
 
 prebuilt_etc {
-    name: "privapp-permlist_com.android.telephony.qns.xml",
+    name: "privapp-permissions_com.android.telephony.qns",
     sub_dir: "permissions",
-    src: "com.android.telephony.qns.xml",
+    src: "privapp-permissions_com.android.telephony.qns.xml",
     filename_from_src: true,
     system_ext_specific: true,
 }
-
 
 android_test {
     name: "QualifiedNetworksServiceTests",
@@ -64,6 +80,7 @@ android_test {
         "src/**/*.java",
         "src/**/I*.aidl",
         "tests/**/*.java",
+        ":statslog-qns-java-gen",
     ],
     libs: [
         "android.test.runner.stubs.system",
@@ -73,11 +90,18 @@ android_test {
         "android.test.base.stubs.system",
     ],
     static_libs: [
+        "androidx.appcompat_appcompat",
+        "androidx.browser_browser",
+        "androidx.test.ext.truth",
+        "androidx.test.ext.junit",
         "androidx.test.rules",
         "androidx.test.core",
         "frameworks-base-testutils",
         "mockito-target-extended-minus-junit4",
         "platform-test-annotations",
+        "truth",
+        "testables",
+        "TelephonyStatsLib",
     ],
     jni_libs: [
         "libdexmakerjvmtiagent",
@@ -88,4 +112,3 @@ android_test {
     instrumentation_for: "QualifiedNetworksService",
     test_suites: ["device-tests"],
 }
-

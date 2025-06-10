@@ -23,8 +23,6 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.HandlerThread;
-import android.os.Looper;
-import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.SystemProperties;
 import android.telephony.AccessNetworkConstants;
@@ -34,18 +32,22 @@ import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsException;
 import android.telephony.ims.ImsManager;
 import android.telephony.ims.ImsMmTelManager;
+import android.telephony.ims.ImsRcsManager;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsRegistrationAttributes;
 import android.telephony.ims.ImsStateCallback;
 import android.telephony.ims.ProvisioningManager;
 import android.telephony.ims.RegistrationManager;
-import android.telephony.ims.compat.feature.ImsFeature;
+import android.telephony.ims.SipDelegateManager;
+import android.telephony.ims.SipDialogState;
+import android.telephony.ims.SipDialogStateCallback;
+import android.telephony.ims.feature.ImsFeature;
 import android.util.Log;
-import android.util.SparseArray;
+
+import androidx.annotation.NonNull;
 
 import com.android.internal.annotations.VisibleForTesting;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -65,142 +67,326 @@ class QnsImsManager {
 
     private static final int SYS_PROP_NOT_SET = -1;
 
-    private static final SparseArray<QnsImsManager> sQnsImsManagerSparseArray = new SparseArray<>();
-
-    /**
-     * Gets a QnsImsManager instance
-     *
-     * @param context application context for creating the manager object
-     * @param slotId subscription ID
-     * @return the QnsImsManager instance corresponding to the subId
-     */
-    static QnsImsManager getInstance(Context context, int slotId) {
-        synchronized (sQnsImsManagerSparseArray) {
-            QnsImsManager qnsImsManager = sQnsImsManagerSparseArray.get(slotId);
-            if (qnsImsManager == null) {
-                qnsImsManager = new QnsImsManager(context, slotId);
-                sQnsImsManagerSparseArray.put(slotId, qnsImsManager);
-            }
-            return qnsImsManager;
-        }
-    }
-
     private final String mLogTag;
     private final Context mContext;
     private final int mSlotId;
     private final Executor mExecutor;
+    private final Handler mHandler;
+    private final HandlerThread mHandlerThread;
+    private int mSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+    private final SubscriptionManager mSubscriptionManager;
     private boolean mQnsImsManagerInitialized;
     private CarrierConfigManager mConfigManager;
     private ImsManager mImsManager;
     private ImsMmTelManager mImsMmTelManager;
-    private QnsImsStateCallback mQnsImsStateCallback;
-    private final QnsRegistrantList mQnsImsStateListener;
-    private final QnsImsManagerHandler mQnsImsManagerHandler;
-    private QnsImsRegistrationCallback mQnsImsRegistrationCallback;
-    private final QnsRegistrantList mImsRegistrationStatusListeners;
-    private ImsRegistrationState mLastImsRegistrationState;
+    private ImsRcsManager mImsRcsManager;
+    private SipDelegateManager mSipDelegateManager;
+    QnsImsStateCallback mMmTelStateCallback;
+    QnsImsStateCallback mRcsStateCallback;
+    QnsImsRegistrationCallback mMmtelImsRegistrationCallback;
+    QnsImsRegistrationCallback mRcsImsRegistrationCallback;
+    QnsSipDialogStateCallback mRcsSipDialogSessionStateCallback;
+
+    final QnsRegistrantList mMmTelImsStateListener;
+    final QnsRegistrantList mRcsImsStateListener;
+    final QnsRegistrantList mMmTelImsRegistrationListener;
+    final QnsRegistrantList mRcsImsRegistrationListener;
+    final QnsRegistrantList mRcsSipDialogSessionStateListener;
+
+    @VisibleForTesting
+    final SubscriptionManager.OnSubscriptionsChangedListener mSubscriptionsChangeListener;
 
     /** QnsImsManager default constructor */
     QnsImsManager(Context context, int slotId) {
-        mLogTag = QnsImsManager.class.getSimpleName() + "_" + slotId;
-        mContext = context;
         mSlotId = slotId;
+        mLogTag = QnsImsManager.class.getSimpleName() + "_" + mSlotId;
+        mContext = context;
         mExecutor = new QnsImsManagerExecutor();
 
-        HandlerThread handlerThread = new HandlerThread(mLogTag);
-        handlerThread.start();
-        mQnsImsManagerHandler = new QnsImsManagerHandler(handlerThread.getLooper());
+        mHandlerThread = new HandlerThread(mLogTag);
+        mHandlerThread.start();
+        mHandler = new Handler(mHandlerThread.getLooper());
 
-        mQnsImsStateListener = new QnsRegistrantList();
-        mImsRegistrationStatusListeners = new QnsRegistrantList();
+        mMmTelImsStateListener = new QnsRegistrantList();
+        mRcsImsStateListener = new QnsRegistrantList();
+        mMmTelImsRegistrationListener = new QnsRegistrantList();
+        mRcsImsRegistrationListener = new QnsRegistrantList();
+        mRcsSipDialogSessionStateListener = new QnsRegistrantList();
 
         initQnsImsManager();
+
+        mSubscriptionManager = mContext.getSystemService(SubscriptionManager.class);
+        mSubscriptionsChangeListener = new QnsSubscriptionsChangedListener();
+        if (mSubscriptionManager != null) {
+            mSubscriptionManager.addOnSubscriptionsChangedListener(
+                    new QnsUtils.QnsExecutor(mHandler), mSubscriptionsChangeListener);
+        }
+    }
+
+    class QnsSubscriptionsChangedListener
+            extends SubscriptionManager.OnSubscriptionsChangedListener {
+
+        /**
+         * Callback invoked when there is any change to any SubscriptionInfo.
+         */
+        @Override
+        public void onSubscriptionsChanged() {
+            int newSubId = QnsUtils.getSubId(mContext, mSlotId);
+            if (newSubId != mSubId) {
+                mSubId = newSubId;
+                if (mSubId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    clearQnsImsManager();
+                } else {
+                    clearQnsImsManager();
+                    initQnsImsManager();
+                }
+            }
+        }
     }
 
     @VisibleForTesting
     protected synchronized void initQnsImsManager() {
+        if (mQnsImsManagerInitialized) {
+            return;
+        }
+        log("initQnsImsManager.");
+
+        if (mConfigManager == null) {
+            mConfigManager = mContext.getSystemService(CarrierConfigManager.class);
+            if (mConfigManager == null) {
+                loge("initQnsImsManager: couldn't initialize. failed to get CarrierConfigManager.");
+                clearQnsImsManager();
+                return;
+            }
+        }
+
+        if (mImsManager == null) {
+            mImsManager = mContext.getSystemService(ImsManager.class);
+            if (mImsManager == null) {
+                loge("initQnsImsManager: couldn't initialize. failed to get ImsManager.");
+                clearQnsImsManager();
+                return;
+            }
+        }
+
         int subId = getSubId();
         if (!SubscriptionManager.isValidSubscriptionId(subId)) {
             return;
         }
-        try {
-            mConfigManager = mContext.getSystemService(CarrierConfigManager.class);
-            ImsManager imsManager = mContext.getSystemService(ImsManager.class);
-            if (imsManager == null) {
-                return;
-            }
-            ImsMmTelManager mmTelManager = imsManager.getImsMmTelManager(subId);
-            QnsImsStateCallback stateCallback = new QnsImsStateCallback();
-            QnsImsRegistrationCallback registrationCallback = new QnsImsRegistrationCallback();
-            mmTelManager.registerImsStateCallback(mExecutor, stateCallback);
-            mmTelManager.registerImsRegistrationCallback(mExecutor, registrationCallback);
-            log("initQnsImsManager: initialized and registered capability callback");
-            mImsManager = imsManager;
-            mImsMmTelManager = mmTelManager;
-            mQnsImsStateCallback = stateCallback;
-            mQnsImsRegistrationCallback = registrationCallback;
-            mQnsImsManagerInitialized = true;
-        } catch (IllegalArgumentException | ImsException | NullPointerException e) {
-            loge("initQnsImsManager: couldn't initialize or register ims callbacks, " + e);
+
+        mImsMmTelManager = mImsManager.getImsMmTelManager(subId);
+        if (mImsMmTelManager == null) {
+            loge("initQnsImsManager: couldn't initialize. failed to get ImsMmTelManager.");
             clearQnsImsManager();
+            return;
+        }
+
+        mImsRcsManager = mImsManager.getImsRcsManager(subId);
+        if (mImsRcsManager == null) {
+            loge("initQnsImsManager: couldn't initialize. failed to get ImsRcsManager.");
+            clearQnsImsManager();
+            return;
+        }
+
+        mSipDelegateManager = mImsManager.getSipDelegateManager(subId);
+        if (mSipDelegateManager == null) {
+            loge("initQnsImsManager: couldn't initialize. failed to get mSipDelegateManager.");
+            clearQnsImsManager();
+            return;
+        }
+
+        mQnsImsManagerInitialized = true;
+
+        startTrackingImsState(ImsFeature.FEATURE_MMTEL);
+        startTrackingImsState(ImsFeature.FEATURE_RCS);
+        startTrackingImsRegistration(ImsFeature.FEATURE_MMTEL);
+        startTrackingImsRegistration(ImsFeature.FEATURE_RCS);
+        startTrackingSipDialogSessionState(ImsFeature.FEATURE_RCS);
+    }
+
+    @VisibleForTesting
+    protected synchronized void startTrackingImsState(int feature) {
+        if (feature == ImsFeature.FEATURE_MMTEL
+                && mImsMmTelManager != null
+                && mMmTelStateCallback == null) {
+            try {
+                QnsImsStateCallback imsStateCallback = new QnsImsStateCallback(feature);
+                mImsMmTelManager.registerImsStateCallback(mExecutor, imsStateCallback);
+                log("startTrackingImsState: registered ImsFeature.MMTEL State Callback.");
+                mMmTelStateCallback = imsStateCallback;
+            } catch (ImsException e) {
+                loge("startTrackingImsState: couldn't register MMTEL state callback, " + e);
+            }
+        }
+
+        if (feature == ImsFeature.FEATURE_RCS
+                && mImsRcsManager != null
+                && mRcsStateCallback == null) {
+            try {
+                QnsImsStateCallback rcsStateCallback = new QnsImsStateCallback(feature);
+                mImsRcsManager.registerImsStateCallback(mExecutor, rcsStateCallback);
+                log("startTrackingImsState: registered ImsFeature.RCS State Callback.");
+                mRcsStateCallback = rcsStateCallback;
+            } catch (ImsException e) {
+                loge("startTrackingImsState: couldn't register RCS state callback, " + e);
+            }
+        }
+    }
+
+    @VisibleForTesting
+    protected synchronized void startTrackingImsRegistration(int feature) {
+        if (feature == ImsFeature.FEATURE_MMTEL
+                && mImsMmTelManager != null
+                && mMmtelImsRegistrationCallback == null) {
+            try {
+                QnsImsRegistrationCallback imsRegistrationCallback =
+                        new QnsImsRegistrationCallback(feature);
+                mImsMmTelManager.registerImsRegistrationCallback(
+                        mExecutor, imsRegistrationCallback);
+                log("startTrackingImsRegistration: registered MMTEL registration callback");
+                mMmtelImsRegistrationCallback = imsRegistrationCallback;
+            } catch (ImsException e) {
+                loge("registerImsRegistrationCallback: couldn't register MMTEL callback, " + e);
+            }
+        }
+
+        if (feature == ImsFeature.FEATURE_RCS
+                && mImsRcsManager != null
+                && mRcsImsRegistrationCallback == null) {
+            try {
+                QnsImsRegistrationCallback rcsRegistrationCallback =
+                        new QnsImsRegistrationCallback(feature);
+                mImsRcsManager.registerImsRegistrationCallback(mExecutor, rcsRegistrationCallback);
+                log("startTrackingImsRegistration: registered RCS registration callback");
+                mRcsImsRegistrationCallback = rcsRegistrationCallback;
+            } catch (ImsException e) {
+                loge("startTrackingImsRegistration: couldn't register RCS callback, " + e);
+            }
+        }
+    }
+
+    @VisibleForTesting
+    protected synchronized void startTrackingSipDialogSessionState(int feature) {
+        if (feature == ImsFeature.FEATURE_RCS
+                && mImsRcsManager != null
+                && mRcsStateCallback != null
+                && mRcsStateCallback.isImsAvailable()
+                && mRcsSipDialogSessionStateCallback == null) {
+            try {
+                QnsSipDialogStateCallback rcsSipDialogStateCallback =
+                        new QnsSipDialogStateCallback();
+                mSipDelegateManager.registerSipDialogStateCallback(
+                        mExecutor, rcsSipDialogStateCallback);
+                log("startTrackingSipDialogSessionState: registered SipDialogState callback.");
+                mRcsSipDialogSessionStateCallback = rcsSipDialogStateCallback;
+            } catch (ImsException e) {
+                loge("startTrackingSipDialogSessionState: couldn't register callback, " + e);
+            } catch (UnsupportedOperationException e) {
+                loge("registerSipDialogStateCallback: couldn't register callback, " + e);
+            }
+        }
+    }
+
+    protected synchronized void stopTrackingImsState(int feature) {
+        if (feature == ImsFeature.FEATURE_MMTEL
+                && mImsMmTelManager != null
+                && mMmTelStateCallback != null) {
+            try {
+                mImsMmTelManager.unregisterImsStateCallback(mMmTelStateCallback);
+            } catch (Exception e) {
+                // do-nothing
+            }
+        }
+        if (feature == ImsFeature.FEATURE_RCS
+                && mImsRcsManager != null
+                && mRcsStateCallback != null) {
+            try {
+                mImsRcsManager.unregisterImsStateCallback(mRcsStateCallback);
+            } catch (Exception e) {
+                // do-nothing
+            }
+        }
+    }
+
+    protected synchronized void stopTrackingImsRegistration(int feature) {
+        if (feature == ImsFeature.FEATURE_MMTEL
+                && mImsMmTelManager != null
+                && mMmtelImsRegistrationCallback != null) {
+            try {
+                mImsMmTelManager.unregisterImsRegistrationCallback(mMmtelImsRegistrationCallback);
+            } catch (Exception e) {
+                // do-nothing
+            }
+        }
+        if (feature == ImsFeature.FEATURE_RCS
+                && mImsRcsManager != null
+                && mRcsImsRegistrationCallback != null) {
+            try {
+                mImsRcsManager.unregisterImsRegistrationCallback(mRcsImsRegistrationCallback);
+            } catch (Exception e) {
+                // do-nothing
+            }
+        }
+    }
+
+    protected synchronized void stopTrackingSipDialogSessionState(int feature) {
+        if (feature == ImsFeature.FEATURE_RCS
+                && mSipDelegateManager != null
+                && mRcsSipDialogSessionStateCallback != null) {
+            try {
+                mSipDelegateManager.unregisterSipDialogStateCallback(
+                        mRcsSipDialogSessionStateCallback);
+            } catch (Exception e) {
+                // do-nothing
+            }
         }
     }
 
     @VisibleForTesting
     protected synchronized void clearQnsImsManager() {
         log("clearQnsImsManager");
-        if (mImsMmTelManager != null) {
-            mImsMmTelManager.unregisterImsStateCallback(mQnsImsStateCallback);
-            mImsMmTelManager.unregisterImsRegistrationCallback(mQnsImsRegistrationCallback);
-        }
+
+        stopTrackingImsState(ImsFeature.FEATURE_MMTEL);
+        stopTrackingImsState(ImsFeature.FEATURE_RCS);
+        stopTrackingImsRegistration(ImsFeature.FEATURE_MMTEL);
+        stopTrackingImsRegistration(ImsFeature.FEATURE_RCS);
+        stopTrackingSipDialogSessionState(ImsFeature.FEATURE_RCS);
+
         mImsManager = null;
         mImsMmTelManager = null;
-        mQnsImsStateCallback = null;
-        mQnsImsRegistrationCallback = null;
+        mImsRcsManager = null;
+        mSipDelegateManager = null;
+        mMmTelStateCallback = null;
+        mMmtelImsRegistrationCallback = null;
+        mRcsStateCallback = null;
+        mRcsImsRegistrationCallback = null;
+        mRcsSipDialogSessionStateCallback = null;
         mQnsImsManagerInitialized = false;
     }
 
     @VisibleForTesting
-    protected synchronized void dispose() {
+    protected synchronized void close() {
+        if (mSubscriptionManager != null) {
+            mSubscriptionManager.removeOnSubscriptionsChangedListener(mSubscriptionsChangeListener);
+        }
+        mHandlerThread.quitSafely();
         clearQnsImsManager();
-        mImsRegistrationStatusListeners.removeAll();
-        mQnsImsManagerHandler.dispose();
-        sQnsImsManagerSparseArray.remove(mSlotId);
+
+        mMmTelImsStateListener.removeAll();
+        mRcsImsStateListener.removeAll();
+        mMmTelImsRegistrationListener.removeAll();
+        mRcsImsRegistrationListener.removeAll();
+        mRcsSipDialogSessionStateListener.removeAll();
     }
 
-    private class QnsImsManagerHandler extends Handler {
-        QnsImsManagerHandler(Looper looper) {
-            super(looper);
-            List<Integer> events = new ArrayList<>();
-            events.add(QnsEventDispatcher.QNS_EVENT_SIM_LOADED);
-            events.add(QnsEventDispatcher.QNS_EVENT_SIM_ABSENT);
-            QnsEventDispatcher.getInstance(mContext, mSlotId).registerEvent(events, this);
-        }
-
-        void dispose() {
-            QnsEventDispatcher.getInstance(mContext, mSlotId).unregisterEvent(this);
-        }
-
-        @Override
-        public void handleMessage(Message message) {
-            log("handleMessage msg=" + message.what);
-            switch (message.what) {
-                case QnsEventDispatcher.QNS_EVENT_SIM_LOADED:
-                case QnsEventDispatcher.QNS_EVENT_SIM_ABSENT:
-                    clearQnsImsManager();
-                    break;
-                default:
-                    break;
-            }
-        }
+    int getSlotIndex() {
+        return mSlotId;
     }
 
     private synchronized ImsMmTelManager getImsMmTelManagerOrThrowExceptionIfNotReady()
             throws ImsException {
-        if (!mQnsImsManagerInitialized) {
-            initQnsImsManager();
-        }
-        if (mImsManager == null || mImsMmTelManager == null || mQnsImsStateCallback == null) {
+        initQnsImsManager();
+        if (mImsManager == null || mImsMmTelManager == null || mMmTelStateCallback == null) {
             throw new ImsException(
                     "IMS service is down.", ImsReasonInfo.CODE_LOCAL_IMS_SERVICE_DOWN);
         }
@@ -357,7 +543,16 @@ class QnsImsManager {
     }
 
     private class QnsImsStateCallback extends ImsStateCallback {
+        int mImsFeature;
         boolean mImsAvailable;
+
+        public boolean isImsAvailable() {
+            return mImsAvailable;
+        }
+
+        QnsImsStateCallback(int imsFeature) {
+            mImsFeature = imsFeature;
+        }
 
         @Override
         public void onUnavailable(int reason) {
@@ -377,7 +572,7 @@ class QnsImsManager {
         private void changeImsState(boolean imsAvailable) {
             if (mImsAvailable != imsAvailable) {
                 mImsAvailable = imsAvailable;
-                onImsStateChanged(imsAvailable);
+                onImsStateChanged(mImsFeature, imsAvailable);
             }
         }
     }
@@ -395,10 +590,23 @@ class QnsImsManager {
         }
     }
 
-    private void onImsStateChanged(boolean imsAvailable) {
-        log("onImsStateChanged " + imsAvailable);
+    private void onImsStateChanged(int imsFeature, boolean imsAvailable) {
+        if (imsFeature == ImsFeature.FEATURE_MMTEL) {
+            log("onImsStateChanged ImsFeature.MMTEL:" + imsAvailable);
+        }
+        if (imsFeature == ImsFeature.FEATURE_RCS) {
+            log("onImsStateChanged ImsFeature.RCS:" + imsAvailable);
+        }
+
+        if (imsAvailable) {
+            startTrackingImsRegistration(imsFeature);
+            if (imsFeature == ImsFeature.FEATURE_RCS) {
+                startTrackingSipDialogSessionState(imsFeature);
+            }
+        }
+
         ImsState imsState = new ImsState(imsAvailable);
-        notifyImsStateChanged(imsState);
+        notifyImsStateChanged(imsFeature, imsState);
     }
 
     /**
@@ -409,7 +617,7 @@ class QnsImsManager {
      */
     void registerImsStateChanged(Handler h, int what) {
         QnsRegistrant r = new QnsRegistrant(h, what, null);
-        mQnsImsStateListener.add(r);
+        mMmTelImsStateListener.add(r);
     }
 
     /**
@@ -418,11 +626,35 @@ class QnsImsManager {
      * @param h Handler
      */
     void unregisterImsStateChanged(Handler h) {
-        mQnsImsStateListener.remove(h);
+        mMmTelImsStateListener.remove(h);
     }
 
-    protected void notifyImsStateChanged(ImsState imsState) {
-        mQnsImsStateListener.notifyResult(imsState);
+    /**
+     * Registers to monitor Rcs State
+     *
+     * @param h Handler to get an event
+     * @param what message id.
+     */
+    void registerRcsStateChanged(Handler h, int what) {
+        QnsRegistrant r = new QnsRegistrant(h, what, null);
+        mRcsImsStateListener.add(r);
+    }
+
+    /**
+     * Unregisters rcs state for given handler.
+     *
+     * @param h Handler
+     */
+    void unregisterRcsStateChanged(Handler h) {
+        mRcsImsStateListener.remove(h);
+    }
+
+    protected void notifyImsStateChanged(int imsFeature, ImsState imsState) {
+        if (imsFeature == ImsFeature.FEATURE_MMTEL) {
+            mMmTelImsStateListener.notifyResult(imsState);
+        } else if (imsFeature == ImsFeature.FEATURE_RCS) {
+            mRcsImsStateListener.notifyResult(imsState);
+        }
     }
 
     private static class StateConsumer extends Semaphore implements Consumer<Integer> {
@@ -439,7 +671,7 @@ class QnsImsManager {
             if (tryAcquire(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
                 return mValue.get();
             }
-            return ImsFeature.STATE_NOT_AVAILABLE;
+            return ImsFeature.STATE_UNAVAILABLE;
         }
 
         public void accept(Integer value) {
@@ -451,13 +683,23 @@ class QnsImsManager {
     }
 
     private class QnsImsRegistrationCallback extends RegistrationManager.RegistrationCallback {
+        int mImsFeature;
+        ImsRegistrationState mImsRegistrationState;
+
+        QnsImsRegistrationCallback(int imsFeature) {
+            mImsFeature = imsFeature;
+            mImsRegistrationState = null;
+        }
 
         @Override
         public void onRegistered(ImsRegistrationAttributes attribute) {
             int transportType = attribute.getTransportType();
             log("on IMS registered on :" + QnsConstants.transportTypeToString(transportType));
+            mImsRegistrationState =
+                    new ImsRegistrationState(
+                            QnsConstants.IMS_REGISTRATION_CHANGED_REGISTERED, transportType, null);
             notifyImsRegistrationChangedEvent(
-                    QnsConstants.IMS_REGISTRATION_CHANGED_REGISTERED, transportType, null);
+                    mImsFeature, new ImsRegistrationState(mImsRegistrationState));
         }
 
         @Override
@@ -467,19 +709,57 @@ class QnsImsManager {
                             + QnsConstants.transportTypeToString(transportType)
                             + "] "
                             + reason.toString());
+            mImsRegistrationState =
+                    new ImsRegistrationState(
+                            QnsConstants.IMS_REGISTRATION_CHANGED_ACCESS_NETWORK_CHANGE_FAILED,
+                            transportType,
+                            reason);
             notifyImsRegistrationChangedEvent(
-                    QnsConstants.IMS_REGISTRATION_CHANGED_ACCESS_NETWORK_CHANGE_FAILED,
-                    transportType,
-                    reason);
+                    mImsFeature, new ImsRegistrationState(mImsRegistrationState));
         }
 
         @Override
         public void onUnregistered(ImsReasonInfo reason) {
             log("onUnregistered " + reason.toString());
+            mImsRegistrationState =
+                    new ImsRegistrationState(
+                            QnsConstants.IMS_REGISTRATION_CHANGED_UNREGISTERED,
+                            AccessNetworkConstants.TRANSPORT_TYPE_INVALID,
+                            reason);
             notifyImsRegistrationChangedEvent(
-                    QnsConstants.IMS_REGISTRATION_CHANGED_UNREGISTERED,
-                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID,
-                    reason);
+                    mImsFeature, new ImsRegistrationState(mImsRegistrationState));
+        }
+    }
+
+    private class QnsSipDialogStateCallback extends SipDialogStateCallback {
+        boolean mIsActive;
+
+        public boolean isActive() {
+            return mIsActive;
+        }
+
+        @Override
+        public void onActiveSipDialogsChanged(@NonNull List<SipDialogState> dialogs) {
+            for (SipDialogState state : dialogs) {
+                if (state.getState() == SipDialogState.STATE_CONFIRMED) {
+                    if (!mIsActive) {
+                        mIsActive = true;
+                        notifySipDialogSessionStateChanged(mIsActive);
+                    }
+                    return;
+                }
+            }
+            if (mIsActive) {
+                mIsActive = false;
+                notifySipDialogSessionStateChanged(mIsActive);
+            }
+        }
+
+        @Override
+        public void onError() {
+            mIsActive = false;
+            notifySipDialogSessionStateChanged(mIsActive);
+            // TODO do nothing?
         }
     }
 
@@ -493,6 +773,12 @@ class QnsImsManager {
             mEvent = event;
             mTransportType = transportType;
             mReasonInfo = reason;
+        }
+
+        ImsRegistrationState(ImsRegistrationState state) {
+            mEvent = state.mEvent;
+            mTransportType = state.mTransportType;
+            mReasonInfo = state.mReasonInfo;
         }
 
         int getEvent() {
@@ -539,10 +825,29 @@ class QnsImsManager {
      * @return true when ims is registered.
      */
     boolean isImsRegistered(int transportType) {
-        return mLastImsRegistrationState != null
-                && mLastImsRegistrationState.getTransportType() == transportType
-                && mLastImsRegistrationState.getEvent()
-                        == QnsConstants.IMS_REGISTRATION_CHANGED_REGISTERED;
+        if (mMmtelImsRegistrationCallback == null) {
+            return false;
+        }
+        ImsRegistrationState state = mMmtelImsRegistrationCallback.mImsRegistrationState;
+        return state != null
+                && state.getTransportType() == transportType
+                && state.getEvent() == QnsConstants.IMS_REGISTRATION_CHANGED_REGISTERED;
+    }
+
+    /**
+     * Get the status of whether the Rcs is registered or not for given transport type
+     *
+     * @param transportType Transport Type
+     * @return true when ims is registered.
+     */
+    boolean isRcsRegistered(int transportType) {
+        if (mRcsImsRegistrationCallback == null) {
+            return false;
+        }
+        ImsRegistrationState state = mRcsImsRegistrationCallback.mImsRegistrationState;
+        return state != null
+                && state.getTransportType() == transportType
+                && state.getEvent() == QnsConstants.IMS_REGISTRATION_CHANGED_REGISTERED;
     }
 
     /**
@@ -553,7 +858,7 @@ class QnsImsManager {
      */
     void registerImsRegistrationStatusChanged(Handler h, int what) {
         QnsRegistrant r = new QnsRegistrant(h, what, null);
-        mImsRegistrationStatusListeners.add(r);
+        mMmTelImsRegistrationListener.add(r);
     }
 
     /**
@@ -562,14 +867,71 @@ class QnsImsManager {
      * @param h Handler
      */
     void unregisterImsRegistrationStatusChanged(Handler h) {
-        mImsRegistrationStatusListeners.remove(h);
+        mMmTelImsRegistrationListener.remove(h);
+    }
+
+    /**
+     * Registers to monitor Ims registration status
+     *
+     * @param h Handler to get an event
+     * @param what message id.
+     */
+    void registerRcsRegistrationStatusChanged(Handler h, int what) {
+        QnsRegistrant r = new QnsRegistrant(h, what, null);
+        mRcsImsRegistrationListener.add(r);
+    }
+
+    /**
+     * Unregisters ims registration status for given handler.
+     *
+     * @param h Handler
+     */
+    void unregisterRcsRegistrationStatusChanged(Handler h) {
+        mRcsImsRegistrationListener.remove(h);
     }
 
     @VisibleForTesting
-    protected void notifyImsRegistrationChangedEvent(
-            int event, int transportType, ImsReasonInfo reason) {
-        mLastImsRegistrationState = new ImsRegistrationState(event, transportType, reason);
-        mImsRegistrationStatusListeners.notifyResult(mLastImsRegistrationState);
+    protected void notifyImsRegistrationChangedEvent(int imsFeature, ImsRegistrationState state) {
+        if (imsFeature == ImsFeature.FEATURE_MMTEL) {
+            mMmTelImsRegistrationListener.notifyResult(state);
+        } else if (imsFeature == ImsFeature.FEATURE_RCS) {
+            mRcsImsRegistrationListener.notifyResult(state);
+        }
+    }
+
+    /**
+     * Get the active status of SipDialogState
+     *
+     * @return true when one of Sip Dialogs is active.
+     */
+    boolean isSipDialogSessionActive() {
+        return mRcsSipDialogSessionStateCallback != null
+                && mRcsSipDialogSessionStateCallback.isActive();
+    }
+
+    /**
+     * Registers to monitor SipDialogSession State
+     *
+     * @param h Handler to get an event
+     * @param what message id.
+     */
+    void registerSipDialogSessionStateChanged(Handler h, int what) {
+        QnsRegistrant r = new QnsRegistrant(h, what, null);
+        mRcsSipDialogSessionStateListener.add(r);
+    }
+
+    /**
+     * Unregisters SipDialogState status for given handler.
+     *
+     * @param h Handler
+     */
+    void unregisterSipDialogSessionStateChanged(Handler h) {
+        mRcsSipDialogSessionStateListener.remove(h);
+    }
+
+    @VisibleForTesting
+    protected void notifySipDialogSessionStateChanged(boolean isActive) {
+        mRcsSipDialogSessionStateListener.notifyResult(isActive);
     }
 
     private static boolean isImsSupportedOnDevice(Context context) {
@@ -582,7 +944,7 @@ class QnsImsManager {
      * <p>This function is a blocking function and there may be a timeout of up to 2 seconds.
      *
      * @return MmTel Feature Status. Returns one of the following: {@link
-     *     ImsFeature#STATE_NOT_AVAILABLE}, {@link ImsFeature#STATE_INITIALIZING}, {@link
+     *     ImsFeature#STATE_UNAVAILABLE}, {@link ImsFeature#STATE_INITIALIZING}, {@link
      *     ImsFeature#STATE_READY}.
      * @throws ImsException if the IMS service associated with this subscription is not available or
      *     the IMS service is not available.

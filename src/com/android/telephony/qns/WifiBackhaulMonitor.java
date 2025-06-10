@@ -16,6 +16,8 @@
 
 package com.android.telephony.qns;
 
+import static com.android.telephony.qns.QnsConstants.INVALID_ID;
+
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
@@ -27,7 +29,8 @@ import android.os.HandlerThread;
 import android.os.Message;
 import android.telephony.AccessNetworkConstants;
 import android.util.Log;
-import android.util.SparseArray;
+
+import com.android.internal.annotations.VisibleForTesting;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -47,17 +50,17 @@ class WifiBackhaulMonitor {
     private static final int EVENT_START_RTT_CHECK = 1;
     private static final int EVENT_IMS_REGISTRATION_STATE_CHANGED = 2;
     private final String mTag;
-    private static final SparseArray<WifiBackhaulMonitor> sInstances = new SparseArray<>();
     private final ConnectivityManager mConnectivityManager;
-    private QnsImsManager mQnsImsManager;
-    private ConnectivityManager.NetworkCallback mNetworkCallback;
-    private Context mContext;
-    private int mSlotIndex;
+    private final QnsImsManager mQnsImsManager;
+    private final ConnectivityManager.NetworkCallback mNetworkCallback;
+    private final Context mContext;
+    private final int mSlotIndex;
 
-    private QnsRegistrantList mRegistrantList;
-    private HandlerThread mHandlerThread;
-    private Handler mHandler;
-    private QnsCarrierConfigManager mConfigManager;
+    private final QnsRegistrantList mRegistrantList;
+    private final HandlerThread mHandlerThread;
+    private final Handler mHandler;
+    private final QnsCarrierConfigManager mConfigManager;
+    private final QnsTimer mQnsTimer;
     private boolean mRttResult = false;
 
     ArrayList<InetAddress> mValidIpList = new ArrayList<>();
@@ -67,6 +70,7 @@ class WifiBackhaulMonitor {
     private boolean mIsIwlanConnected = false;
     private boolean mIsRttRunning = false;
     private String mInterfaceName = null;
+    private int mRttTimerId = INVALID_ID;
 
     private class BackhaulHandler extends Handler {
         BackhaulHandler() {
@@ -113,36 +117,27 @@ class WifiBackhaulMonitor {
             mRttResult = false;
         }
     }
-
-    private WifiBackhaulMonitor(Context context, int slotIndex) {
-        mTag = WifiBackhaulMonitor.class.getSimpleName() + "[" + slotIndex + "]";
-        mContext = context;
+    /**
+     * Constructor to create WifiBackhaulMonitor instance.
+     */
+    WifiBackhaulMonitor(
+            Context context,
+            QnsCarrierConfigManager configManager,
+            QnsImsManager imsManager,
+            QnsTimer qnstimer,
+            int slotIndex) {
         mSlotIndex = slotIndex;
+        mTag = WifiBackhaulMonitor.class.getSimpleName() + "[" + mSlotIndex + "]";
+        mContext = context;
         mConnectivityManager = mContext.getSystemService(ConnectivityManager.class);
-        mConfigManager = QnsCarrierConfigManager.getInstance(mContext, mSlotIndex);
-        mQnsImsManager = QnsImsManager.getInstance(mContext, mSlotIndex);
+        mConfigManager = configManager;
+        mQnsImsManager = imsManager;
+        mQnsTimer = qnstimer;
         mNetworkCallback = new WiFiStatusCallback();
         mRegistrantList = new QnsRegistrantList();
         mHandlerThread = new HandlerThread(mTag);
         mHandlerThread.start();
         mHandler = new BackhaulHandler();
-    }
-
-    /**
-     * It provides WifiBackhaulMonitor instance.
-     *
-     * @param context Context of the application.
-     * @param slotIndex slot index for the instance.
-     * @return instance of WifiBackhaulMonitor
-     */
-    static WifiBackhaulMonitor getInstance(Context context, int slotIndex) {
-        WifiBackhaulMonitor wifiBackhaulMonitor = sInstances.get(slotIndex);
-        if (wifiBackhaulMonitor != null) {
-            return wifiBackhaulMonitor;
-        }
-        wifiBackhaulMonitor = new WifiBackhaulMonitor(context, slotIndex);
-        sInstances.put(slotIndex, wifiBackhaulMonitor);
-        return wifiBackhaulMonitor;
     }
 
     /** This method returns true if operator supports RTT feature. */
@@ -187,8 +182,9 @@ class WifiBackhaulMonitor {
     /** Triggers the request to check RTT. */
     void requestRttCheck() {
         if (!mIsRttRunning) {
-            if (mHandler.hasMessages(EVENT_START_RTT_CHECK)) {
-                mHandler.removeMessages(EVENT_START_RTT_CHECK);
+            if (mRttTimerId != INVALID_ID) {
+                mQnsTimer.unregisterTimer(mRttTimerId);
+                mRttTimerId = INVALID_ID;
             }
             mHandler.sendEmptyMessage(EVENT_START_RTT_CHECK);
         } else {
@@ -245,13 +241,17 @@ class WifiBackhaulMonitor {
     }
 
     private void startRttSchedule(int delay) {
-        mHandler.sendEmptyMessageDelayed(EVENT_START_RTT_CHECK, delay);
+        log("start RTT schedule for " + delay);
+        mRttTimerId = mQnsTimer.registerTimer(Message.obtain(mHandler, EVENT_START_RTT_CHECK),
+                delay);
         mIsRttScheduled = true;
     }
 
     private void stopRttSchedule() {
         if (mIsRttScheduled) {
-            mHandler.removeMessages(EVENT_START_RTT_CHECK);
+            log("stop RTT schedule");
+            mQnsTimer.unregisterTimer(mRttTimerId);
+            mRttTimerId = INVALID_ID;
             mIsRttScheduled = false;
         }
     }
@@ -346,7 +346,6 @@ class WifiBackhaulMonitor {
     void close() {
         mHandlerThread.quit();
         clearAll();
-        sInstances.remove(mSlotIndex);
     }
 
     /** Method to clear all settings in WifiBackhaulMonitor */
@@ -362,6 +361,11 @@ class WifiBackhaulMonitor {
         mIsCellularAvailable = false;
         mIsIwlanConnected = false;
         mIsRttScheduled = false;
+    }
+
+    @VisibleForTesting
+    int getRttTimerId() {
+        return mRttTimerId;
     }
 
     private void log(String s) {

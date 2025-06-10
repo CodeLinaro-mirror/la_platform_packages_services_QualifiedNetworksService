@@ -18,9 +18,9 @@ package com.android.telephony.qns;
 
 import static com.android.telephony.qns.DataConnectionStatusTracker.STATE_CONNECTED;
 import static com.android.telephony.qns.DataConnectionStatusTracker.STATE_HANDOVER;
+import static com.android.telephony.qns.QnsConstants.INVALID_ID;
 
 import android.annotation.IntDef;
-import android.content.Context;
 import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
@@ -37,7 +37,6 @@ import com.android.telephony.qns.DataConnectionStatusTracker.DataConnectionChang
 
 import java.io.PrintWriter;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -97,49 +96,49 @@ class RestrictManager {
     private static final int EVENT_IMS_REGISTRATION_STATE_CHANGED = 3004;
     private static final int EVENT_LOW_RTP_QUALITY_REPORTED = 3006;
     private static final int EVENT_RELEASE_RESTRICTION = 3008;
-    private static final int EVENT_REGISTER_LOW_RTP_QUALITY = 3009;
-    protected static final int EVENT_INITIAL_DATA_CONNECTION_FAIL_RETRY_TIMER_EXPIRED = 3010;
-    private static final int EVENT_WIFI_RTT_BACKHAUL_CHECK_STATUS = 3011;
+    protected static final int EVENT_INITIAL_DATA_CONNECTION_FAIL_RETRY_TIMER_EXPIRED = 3009;
+    private static final int EVENT_WIFI_RTT_BACKHAUL_CHECK_STATUS = 3010;
 
     @VisibleForTesting static final int GUARDING_TIMER_HANDOVER_INIT = 30000;
 
-    static final HashMap<Integer, int[]> sReleaseEventMap =
-            new HashMap<Integer, int[]>() {
-                {
-                    put(
+    static final Map<Integer, int[]> sReleaseEventMap = Map.ofEntries(
+                    Map.entry(
                             RESTRICT_TYPE_GUARDING,
                             new int[] {
                                 RELEASE_EVENT_DISCONNECT, RELEASE_EVENT_WFC_PREFER_MODE_CHANGED
-                            });
-                    put(
+                            }),
+                    Map.entry(
                             RESTRICT_TYPE_RTP_LOW_QUALITY,
-                            new int[] {RELEASE_EVENT_CALL_END, RELEASE_EVENT_WIFI_AP_CHANGED});
-                    put(RESTRICT_TYPE_RESTRICT_IWLAN_IN_CALL, new int[] {RELEASE_EVENT_CALL_END});
-                    put(
+                            new int[] {RELEASE_EVENT_CALL_END, RELEASE_EVENT_WIFI_AP_CHANGED}),
+                    Map.entry(
+                            RESTRICT_TYPE_RESTRICT_IWLAN_IN_CALL,
+                            new int[] {RELEASE_EVENT_CALL_END}),
+                    Map.entry(
                             RESTRICT_TYPE_FALLBACK_TO_WWAN_IMS_REGI_FAIL,
                             new int[] {
                                 RELEASE_EVENT_DISCONNECT, RELEASE_EVENT_IMS_NOT_SUPPORT_RAT
-                            });
-                    put(
+                            }),
+                    Map.entry(
                             RESTRICT_TYPE_FALLBACK_ON_DATA_CONNECTION_FAIL,
                             new int[] {
                                 RELEASE_EVENT_DISCONNECT,
                                 RELEASE_EVENT_WIFI_AP_CHANGED,
                                 RELEASE_EVENT_WFC_PREFER_MODE_CHANGED,
                                 RELEASE_EVENT_IMS_NOT_SUPPORT_RAT
-                            });
-                    put(
+                            }),
+                    Map.entry(
                             RESTRICT_TYPE_FALLBACK_TO_WWAN_RTT_BACKHAUL_FAIL,
                             new int[] {
                                 RELEASE_EVENT_DISCONNECT,
                                 RELEASE_EVENT_WIFI_AP_CHANGED,
                                 RELEASE_EVENT_IMS_NOT_SUPPORT_RAT
-                            });
-                }
-            };
+                            })
+            );
     private static final int[] ignorableRestrictionsOnSingleRat =
             new int[] {
                 RESTRICT_TYPE_GUARDING,
+                //Ignore throttling restriction at single RAT, let FWK control throttling.
+                RESTRICT_TYPE_THROTTLING,
                 RESTRICT_TYPE_RTP_LOW_QUALITY,
                 RESTRICT_TYPE_RESTRICT_IWLAN_IN_CALL,
                 RESTRICT_TYPE_FALLBACK_TO_WWAN_IMS_REGI_FAIL,
@@ -160,9 +159,12 @@ class RestrictManager {
     @VisibleForTesting QnsRegistrant mRestrictInfoRegistrant;
     private DataConnectionStatusTracker mDataConnectionStatusTracker;
     private CellularNetworkStatusTracker mCellularNetworkStatusTracker;
-    private AlternativeEventListener mAltEventListener;
+    private QnsCallStatusTracker mQnsCallStatusTracker;
+    private QnsCallStatusTracker.ActiveCallTracker mActiveCallTracker;
     private QnsImsManager mQnsImsManager;
+    private QnsTimer mQnsTimer;
     private WifiBackhaulMonitor mWifiBackhaulMonitor;
+    private QnsMetrics mQnsMetrics;
     private int mNetCapability;
     private int mSlotId;
     private int mTransportType = AccessNetworkConstants.TRANSPORT_TYPE_INVALID;
@@ -174,6 +176,7 @@ class RestrictManager {
     private int mFallbackCounterOnDataConnectionFail;
     private boolean mIsRttStatusCheckRegistered = false;
     private int mLastDataConnectionTransportType;
+    private int mFallbackTimerId = -1;
     private boolean mIsTimerRunningOnDataConnectionFail = false;
     private Pair<Integer, Long> mDeferredThrottlingEvent = null;
 
@@ -183,6 +186,7 @@ class RestrictManager {
     @Annotation.CallState private int mCallState;
 
     private Map<Integer, RestrictInfo> mRestrictInfos = new ConcurrentHashMap<>();
+    private Map<Restriction, Integer> mRestrictionTimers = new ConcurrentHashMap<>();
 
     private class RestrictManagerHandler extends Handler {
         RestrictManagerHandler(Looper l) {
@@ -216,7 +220,7 @@ class RestrictManager {
                     ar = (QnsAsyncResult) message.obj;
                     int reason = (int) ar.mResult;
                     Log.d(mLogTag, "EVENT_LOW_RTP_QUALITY_REPORTED reason: " + reason);
-                    onLowRtpQualityEvent();
+                    onLowRtpQualityEvent(reason);
                     break;
 
                 case EVENT_IMS_REGISTRATION_STATE_CHANGED:
@@ -239,13 +243,9 @@ class RestrictManager {
                                     .getRestrictionMap()
                                     .get(restriction.mRestrictType)) {
                         releaseRestriction(transportType, restriction.mRestrictType);
-                    }
-                    break;
-
-                case EVENT_REGISTER_LOW_RTP_QUALITY:
-                    int currTransportType = message.arg1;
-                    if (currTransportType == mTransportType) {
-                        registerLowRtpQualityEvent();
+                        mQnsTimer.unregisterTimer(mRestrictionTimers
+                                .getOrDefault(restriction, INVALID_ID));
+                        mRestrictionTimers.remove(restriction);
                     }
                     break;
 
@@ -255,8 +255,9 @@ class RestrictManager {
                             "Initial Data Connection fail timer expired"
                                     + mIsTimerRunningOnDataConnectionFail);
 
+                    mQnsTimer.unregisterTimer(mFallbackTimerId);
                     if (mIsTimerRunningOnDataConnectionFail) {
-                        currTransportType = message.arg1;
+                        int currTransportType = message.arg1;
                         fallbackToOtherTransportOnDataConnectionFail(currTransportType);
                     }
                     break;
@@ -317,17 +318,31 @@ class RestrictManager {
         }
     }
 
+    class LowRtpQualityRestriction extends Restriction{
+        private int mReason;
+        LowRtpQualityRestriction(int type, int[] releaseEvents, long restrictTime, int reason) {
+            super(type, releaseEvents, restrictTime);
+            mReason = reason;
+        }
+        int getReason() {
+            return mReason;
+        }
+    }
+
     class Restriction {
         private final int mRestrictType;
         final ArrayList<Integer> mReleaseEventList;
         long mReleaseTime;
 
-        Restriction(int type, int[] releaseEvents, int restrictTime) {
+        Restriction(int type, int[] releaseEvents, long restrictTime) {
             mRestrictType = type;
             if (restrictTime == 0) {
                 mReleaseTime = 0;
             } else {
                 mReleaseTime = restrictTime + SystemClock.elapsedRealtime();
+                if (restrictTime > 0 && mReleaseTime < 0) {
+                    mReleaseTime = Long.MAX_VALUE;
+                }
             }
             if (releaseEvents != null && releaseEvents.length > 0) {
                 mReleaseEventList = new ArrayList<>();
@@ -351,8 +366,20 @@ class RestrictManager {
             return false;
         }
 
-        void updateRestrictTime(int timeMillis) {
+        void updateRestrictTime(long timeMillis) {
             mReleaseTime = SystemClock.elapsedRealtime() + timeMillis;
+            if (timeMillis > 0 && mReleaseTime < 0) {
+                mReleaseTime = Long.MAX_VALUE;
+            }
+        }
+
+        boolean isRestrictionExpired(long elapsedRealTime) {
+            if (mReleaseTime != 0 && (mReleaseTime - elapsedRealTime < 0)) {
+                Log.d(mLogTag, restrictTypeToString(mRestrictType) + " was expired."
+                        + "release time:" + mReleaseTime + ", now:" + elapsedRealTime);
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -379,18 +406,26 @@ class RestrictManager {
 
     class RestrictInfo {
         private int mTransportMode; // AccessNetworkConstants.TRANSPORT_TYPE_WWAN;
-        private HashMap<Integer, Restriction> mRestrictionMap = new HashMap<>();
+        private Map<Integer, Restriction> mRestrictionMap = new ConcurrentHashMap<>();
 
         RestrictInfo(int transportMode) {
             mTransportMode = transportMode;
         }
 
-        HashMap<Integer, Restriction> getRestrictionMap() {
+        Map<Integer, Restriction> getRestrictionMap() {
             return mRestrictionMap;
         }
 
         boolean isRestricted() {
+            checkUpExpirationTime();
             return mRestrictionMap.size() != 0;
+        }
+
+        private void checkUpExpirationTime() {
+            if (mRestrictionMap.size() > 0) {
+                long now = QnsUtils.getSystemElapsedRealTime();
+                mRestrictionMap.entrySet().removeIf(e -> e.getValue().isRestrictionExpired(now));
+            }
         }
 
         /**
@@ -421,51 +456,34 @@ class RestrictManager {
     }
 
     RestrictManager(
-            Context context,
+            QnsComponents qnsComponents,
             Looper loop,
-            int slotId,
-            int netCapability,
-            DataConnectionStatusTracker dcst) {
-        this(context, loop, slotId, netCapability, dcst, null, null);
-    }
-
-    @VisibleForTesting
-    protected RestrictManager(
-            Context context,
-            Looper loop,
-            int slotId,
             int netCapability,
             DataConnectionStatusTracker dcst,
-            QnsCarrierConfigManager configManager,
-            AlternativeEventListener altListener) {
+            int slotId) {
         mRestrictInfos.put(
                 AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
                 new RestrictInfo(AccessNetworkConstants.TRANSPORT_TYPE_WWAN));
         mRestrictInfos.put(
                 AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
                 new RestrictInfo(AccessNetworkConstants.TRANSPORT_TYPE_WLAN));
+        mSlotId = slotId;
         mLogTag =
                 RestrictManager.class.getSimpleName()
                         + "_"
-                        + slotId
+                        + mSlotId
                         + "_"
                         + QnsUtils.getNameOfNetCapability(netCapability);
-        mTelephonyListener = QnsTelephonyListener.getInstance(context, slotId);
-        mQnsEventDispatcher = QnsEventDispatcher.getInstance(context, slotId);
-        if (configManager == null) {
-            mQnsCarrierConfigManager = QnsCarrierConfigManager.getInstance(context, slotId);
-        } else {
-            mQnsCarrierConfigManager = configManager;
-        }
-        mSlotId = slotId;
+        mTelephonyListener = qnsComponents.getQnsTelephonyListener(mSlotId);
+        mQnsEventDispatcher = qnsComponents.getQnsEventDispatcher(mSlotId);
+        mQnsCarrierConfigManager = qnsComponents.getQnsCarrierConfigManager(mSlotId);
+        mQnsTimer = qnsComponents.getQnsTimer();
         mHandler = new RestrictManagerHandler(loop);
         mNetCapability = netCapability;
         mDataConnectionStatusTracker = dcst;
-        if (altListener == null) {
-            mAltEventListener = AlternativeEventListener.getInstance(context, mSlotId);
-        } else {
-            mAltEventListener = altListener;
-        }
+        mQnsCallStatusTracker = qnsComponents.getQnsCallStatusTracker(mSlotId);
+        mActiveCallTracker = qnsComponents.getQnsCallStatusTracker(mSlotId).getActiveCallTracker();
+        mQnsMetrics = qnsComponents.getQnsMetrics();
         mDataConnectionStatusTracker.registerDataConnectionStatusChanged(
                 mHandler, EVENT_DATA_CONNECTION_CHANGED);
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
@@ -475,14 +493,15 @@ class RestrictManager {
                     mHandler, EVENT_SRVCC_STATE_CHANGED, null);
         }
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
-            mQnsImsManager = QnsImsManager.getInstance(context, slotId);
+            mQnsImsManager = qnsComponents.getQnsImsManager(mSlotId);
             mQnsImsManager.registerImsRegistrationStatusChanged(
                     mHandler, EVENT_IMS_REGISTRATION_STATE_CHANGED);
-            mWifiBackhaulMonitor = WifiBackhaulMonitor.getInstance(context, slotId);
+            mWifiBackhaulMonitor = qnsComponents.getWifiBackhaulMonitor(mSlotId);
         }
 
-        mWfcPreference = QnsUtils.getWfcMode(context, slotId, false);
-        mWfcRoamingPreference = QnsUtils.getWfcMode(context, slotId, true);
+        // check if we can pass "mQnsImsManager"
+        mWfcPreference = QnsUtils.getWfcMode(qnsComponents.getQnsImsManager(mSlotId), false);
+        mWfcRoamingPreference = QnsUtils.getWfcMode(qnsComponents.getQnsImsManager(mSlotId), true);
 
         List<Integer> events = new ArrayList<>();
         events.add(QnsEventDispatcher.QNS_EVENT_WFC_MODE_TO_WIFI_ONLY);
@@ -496,7 +515,7 @@ class RestrictManager {
         events.add(QnsEventDispatcher.QNS_EVENT_WIFI_DISABLING);
         mQnsEventDispatcher.registerEvent(events, mHandler);
 
-        mCellularNetworkStatusTracker = CellularNetworkStatusTracker.getInstance(context, slotId);
+        mCellularNetworkStatusTracker = qnsComponents.getCellularNetworkStatusTracker(mSlotId);
         restrictNonPreferredTransport();
     }
 
@@ -520,11 +539,14 @@ class RestrictManager {
         mQnsEventDispatcher.unregisterEvent(mHandler);
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
                 || mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
-            mAltEventListener.unregisterLowRtpQualityEvent(mNetCapability, mHandler);
+            if (mActiveCallTracker != null) {
+                mActiveCallTracker.unregisterLowMediaQualityListener(mHandler);
+            }
         }
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
             mQnsImsManager.unregisterImsRegistrationStatusChanged(mHandler);
         }
+        mRestrictionTimers.clear();
     }
 
     private void onWfcModeChanged(int prefMode, @QnsConstants.CellularCoverage int coverage) {
@@ -559,7 +581,7 @@ class RestrictManager {
                     mQnsCarrierConfigManager.getWaitingTimerForPreferredTransportOnPowerOn(
                             transportType);
             if (waitingTimer != QnsConstants.KEY_DEFAULT_VALUE) {
-                int preventTransportType = getOtherTransport(transportType);
+                int preventTransportType = QnsUtils.getOtherTransportType(transportType);
                 Log.d(
                         mLogTag,
                         "prevent "
@@ -648,23 +670,56 @@ class RestrictManager {
     }
 
     @VisibleForTesting
-    void onLowRtpQualityEvent() {
+    void onLowRtpQualityEvent(@QnsConstants.RtpLowQualityReason int reason) {
         int lowRtpQualityRestrictTime =
                 mQnsCarrierConfigManager.getHoRestrictedTimeOnLowRTPQuality(mTransportType);
         if ((mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WLAN
                         || mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
                 && lowRtpQualityRestrictTime > 0
-                && mImsCallType != QnsConstants.CALL_TYPE_IDLE) {
-            addRestriction(
-                    mTransportType,
-                    RESTRICT_TYPE_RTP_LOW_QUALITY,
-                    sReleaseEventMap.get(RESTRICT_TYPE_RTP_LOW_QUALITY),
-                    lowRtpQualityRestrictTime);
-            unregisterLowRtpQualityEvent();
-            int fallbackReason = mQnsCarrierConfigManager.getQnsIwlanHoRestrictReason();
-            if (fallbackReason == QnsConstants.FALLBACK_REASON_RTP_OR_WIFI
-                    || fallbackReason == QnsConstants.FALLBACK_REASON_RTP_ONLY) {
-                increaseCounterToRestrictIwlanInCall();
+                && (mImsCallType == QnsConstants.CALL_TYPE_VOICE
+                    || mImsCallType == QnsConstants.CALL_TYPE_EMERGENCY)) {
+            if (reason > 0) {
+                Restriction restriction =
+                        new LowRtpQualityRestriction(RESTRICT_TYPE_RTP_LOW_QUALITY,
+                                sReleaseEventMap.get(RESTRICT_TYPE_RTP_LOW_QUALITY),
+                                lowRtpQualityRestrictTime,
+                                reason);
+                // If current report has 'no RTP reason' and previous report at previous
+                // transport type doesn't have 'no RTP reason', let's move back to previous
+                // transport type.
+                if ((reason & 1 << QnsConstants.RTP_LOW_QUALITY_REASON_NO_RTP) != 0) {
+                    releaseRestriction(QnsUtils.getOtherTransportType(mTransportType),
+                            RESTRICT_TYPE_GUARDING, true);
+                    Map<Integer, Restriction> restrictionMap = mRestrictInfos
+                            .get(QnsUtils.getOtherTransportType(mTransportType))
+                            .getRestrictionMap();
+                    Restriction restrictionOtherSide = restrictionMap.get(
+                            RESTRICT_TYPE_RTP_LOW_QUALITY);
+                    if (restrictionOtherSide != null
+                            && restrictionOtherSide instanceof LowRtpQualityRestriction) {
+                        int reasonOtherSide =
+                                ((LowRtpQualityRestriction) restrictionOtherSide).getReason();
+                        if ((reasonOtherSide & 1 << QnsConstants.RTP_LOW_QUALITY_REASON_NO_RTP)
+                                == 0) {
+                            releaseRestriction(QnsUtils.getOtherTransportType(mTransportType),
+                                    RESTRICT_TYPE_RTP_LOW_QUALITY, true);
+                        }
+                    }
+                }
+                // If both transport have low RTP quality restriction, let ANE do final decision.
+                addRestriction(mTransportType, restriction, lowRtpQualityRestrictTime);
+
+                if (mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WLAN) {
+                    int fallbackReason = mQnsCarrierConfigManager.getQnsIwlanHoRestrictReason();
+                    if (fallbackReason == QnsConstants.FALLBACK_REASON_RTP_OR_WIFI
+                            || fallbackReason == QnsConstants.FALLBACK_REASON_RTP_ONLY) {
+                        increaseCounterToRestrictIwlanInCall();
+                    }
+                }
+            } else {
+                if (hasRestrictionType(mTransportType, RESTRICT_TYPE_RTP_LOW_QUALITY)) {
+                    releaseRestriction(mTransportType, RESTRICT_TYPE_RTP_LOW_QUALITY);
+                }
             }
         }
     }
@@ -712,7 +767,8 @@ class RestrictManager {
         checkToCancelInitialPdnConnectionFailFallback();
         clearInitialPdnConnectionFailFallbackRestriction();
 
-        checkIfCancelNonPreferredRestriction(getOtherTransport(transportType));
+        checkIfCancelNonPreferredRestriction(QnsUtils.getOtherTransportType(transportType));
+        releaseRestriction(transportType, RESTRICT_TYPE_THROTTLING, true);
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
             if (mLastEvaluatedTransportType == AccessNetworkConstants.TRANSPORT_TYPE_INVALID
                     || transportType == mLastEvaluatedTransportType) {
@@ -750,9 +806,7 @@ class RestrictManager {
         mIsTimerRunningOnDataConnectionFail = false;
         mRetryCounterOnDataConnectionFail = 0;
 
-        if (mHandler.hasMessages(EVENT_INITIAL_DATA_CONNECTION_FAIL_RETRY_TIMER_EXPIRED)) {
-            mHandler.removeMessages(EVENT_INITIAL_DATA_CONNECTION_FAIL_RETRY_TIMER_EXPIRED);
-        }
+        mQnsTimer.unregisterTimer(mFallbackTimerId);
     }
 
     private void processDataConnectionDisconnected() {
@@ -768,7 +822,7 @@ class RestrictManager {
                         mDeferredThrottlingEvent.first,
                         RESTRICT_TYPE_THROTTLING,
                         sReleaseEventMap.get(RESTRICT_TYPE_THROTTLING),
-                        (int) delayMillis);
+                        delayMillis);
             }
             mDeferredThrottlingEvent = null;
         }
@@ -811,12 +865,6 @@ class RestrictManager {
             // Return to the transport type restricted by low RTP. It may be singleRAT case, release
             // the restriction.
             releaseRestriction(mTransportType, RESTRICT_TYPE_RTP_LOW_QUALITY);
-            Log.d(mLogTag, "Unregister & Register Low RTP quality for " + mTransportType);
-            unregisterLowRtpQualityEvent();
-
-            Message msg =
-                    mHandler.obtainMessage(EVENT_REGISTER_LOW_RTP_QUALITY, mTransportType, 0, null);
-            mHandler.sendMessageDelayed(msg, (long) QnsConstants.DEFAULT_MSG_DELAY_TIMER);
         }
     }
 
@@ -825,7 +873,7 @@ class RestrictManager {
     }
 
     private void processHandoverGuardingOperation(int transportType) {
-        int guardingTransport = getOtherTransport(transportType);
+        int guardingTransport = QnsUtils.getOtherTransportType(transportType);
         int delayMillis = getGuardingTimeMillis(guardingTransport, mImsCallType);
         int minimumGuardingTimer = mQnsCarrierConfigManager.getMinimumHandoverGuardingTimer();
         if (delayMillis == 0 && minimumGuardingTimer > 0) {
@@ -896,7 +944,7 @@ class RestrictManager {
                             transportType,
                             0,
                             null);
-            mHandler.sendMessageDelayed(msg, (long) fallbackRetryTimer);
+            mFallbackTimerId = mQnsTimer.registerTimer(msg, fallbackRetryTimer);
             mIsTimerRunningOnDataConnectionFail = true;
         }
     }
@@ -998,7 +1046,7 @@ class RestrictManager {
             QnsImsManager.ImsRegistrationState event, int transportType, int prefMode) {
         if (transportType == AccessNetworkConstants.TRANSPORT_TYPE_WLAN) {
             int fallbackTimeMillis =
-                    mQnsCarrierConfigManager.getFallbackTimeImsUnreigstered(
+                    mQnsCarrierConfigManager.getFallbackTimeImsUnregistered(
                             event.getReasonInfo().getCode(), prefMode);
             if (fallbackTimeMillis > 0
                     && mQnsCarrierConfigManager.isAccessNetworkAllowed(
@@ -1048,7 +1096,7 @@ class RestrictManager {
             int transportType, int restrictType, int fallbackTimeMillis) {
         Log.d(mLogTag, "release ignorable restrictions on WWAN to fallback.");
         for (int restriction : ignorableRestrictionsOnSingleRat) {
-            releaseRestriction(getOtherTransport(transportType), restriction, false);
+            releaseRestriction(QnsUtils.getOtherTransportType(transportType), restriction, false);
         }
         addRestriction(
                 transportType,
@@ -1058,8 +1106,7 @@ class RestrictManager {
     }
 
     /** Update Last notified transport type from ANE which owns this RestrictManager */
-    void updateLastNotifiedTransportType(
-            @AccessNetworkConstants.TransportType int transportType) {
+    void updateLastNotifiedTransportType(@AccessNetworkConstants.TransportType int transportType) {
         if (mDebugFlag) {
             Log.d(
                     mLogTag,
@@ -1068,7 +1115,8 @@ class RestrictManager {
         }
         mLastEvaluatedTransportType = transportType;
         if (mDataConnectionStatusTracker.isActiveState() && mTransportType != transportType) {
-            startGuarding(GUARDING_TIMER_HANDOVER_INIT, getOtherTransport(transportType));
+            startGuarding(GUARDING_TIMER_HANDOVER_INIT,
+                    QnsUtils.getOtherTransportType(transportType));
         }
     }
 
@@ -1100,10 +1148,10 @@ class RestrictManager {
     }
 
     private void updateGuardingTimerConditionOnCallState(int prevCallType, int newCallType) {
-        int currGuardingTransport = getOtherTransport(mTransportType);
+        int currGuardingTransport = QnsUtils.getOtherTransportType(mTransportType);
         if (mRestrictInfos.get(currGuardingTransport) == null) return;
 
-        HashMap<Integer, Restriction> restrictionMap =
+        Map<Integer, Restriction> restrictionMap =
                 mRestrictInfos.get(currGuardingTransport).getRestrictionMap();
         Restriction restriction = restrictionMap.get(RESTRICT_TYPE_GUARDING);
 
@@ -1159,9 +1207,53 @@ class RestrictManager {
         }
     }
 
-    void addRestriction(int transport, int type, int[] releaseEvents, int timeMillis) {
+    void addRestriction(int transport, Restriction restrictObj, long timeMillis) {
         boolean needNotify = false;
-        HashMap<Integer, Restriction> restrictionMap =
+        Map<Integer, Restriction> restrictionMap =
+                mRestrictInfos.get(transport).getRestrictionMap();
+        Restriction restriction = restrictionMap.get(restrictObj.mRestrictType);
+        Log.d(
+                mLogTag,
+                "addRestriction["
+                        + QnsConstants.transportTypeToString(transport)
+                        + "] "
+                        + restrictTypeToString(restrictObj.mRestrictType)
+                        + " was restrict:"
+                        + (restriction != null)
+                        + " timeMillis:" + timeMillis);
+        if (restriction == null) {
+            restriction = restrictObj;
+            restrictionMap.put(restrictObj.mRestrictType, restriction);
+            Log.d(
+                    mLogTag,
+                    "addRestriction["
+                            + QnsConstants.transportTypeToString(transport)
+                            + "] "
+                            + restriction);
+            needNotify = true;
+        } else {
+            if (timeMillis > 0) {
+                restriction.updateRestrictTime(timeMillis);
+                removeReleaseRestrictionMessage(restriction);
+            }
+            Log.d(
+                    mLogTag,
+                    "updateRestriction["
+                            + QnsConstants.transportTypeToString(transport)
+                            + "] "
+                            + restriction);
+        }
+        if (timeMillis > 0) {
+            sendReleaseRestrictionMessage(transport, restriction);
+        }
+        if (needNotify) {
+            notifyRestrictInfoChanged();
+        }
+    }
+
+    void addRestriction(int transport, int type, int[] releaseEvents, long timeMillis) {
+        boolean needNotify = false;
+        Map<Integer, Restriction> restrictionMap =
                 mRestrictInfos.get(transport).getRestrictionMap();
         Restriction restriction = restrictionMap.get(type);
         Log.d(
@@ -1171,7 +1263,8 @@ class RestrictManager {
                         + "] "
                         + restrictTypeToString(type)
                         + " was restrict:"
-                        + (restriction != null));
+                        + (restriction != null)
+                        + " timeMillis:" + timeMillis);
         if (restriction == null) {
             restriction = new Restriction(type, releaseEvents, timeMillis);
             restrictionMap.put(type, restriction);
@@ -1208,7 +1301,7 @@ class RestrictManager {
 
     void releaseRestriction(int transport, int type, boolean skipNotify) {
         boolean needNotify = false;
-        HashMap<Integer, Restriction> restrictionMap =
+        Map<Integer, Restriction> restrictionMap =
                 mRestrictInfos.get(transport).getRestrictionMap();
         Restriction restriction = restrictionMap.get(type);
         Log.d(
@@ -1226,6 +1319,7 @@ class RestrictManager {
                 removeReleaseRestrictionMessage(restriction);
             }
             restrictionMap.remove(restriction.mRestrictType);
+            mRestrictionTimers.remove(restriction);
             needNotify = true;
         }
         if (needNotify && !skipNotify) {
@@ -1235,7 +1329,7 @@ class RestrictManager {
 
     void processReleaseEvent(int transportType, int event) {
         ArrayList<Integer> releaseList = new ArrayList<>();
-        HashMap<Integer, Restriction> restrictMap =
+        Map<Integer, Restriction> restrictMap =
                 mRestrictInfos.get(transportType).getRestrictionMap();
         Log.d(
                 mLogTag,
@@ -1262,7 +1356,8 @@ class RestrictManager {
         Message msg =
                 mHandler.obtainMessage(EVENT_RELEASE_RESTRICTION, transportType, 0, restriction);
         long delayInMillis = restriction.mReleaseTime - SystemClock.elapsedRealtime();
-        mHandler.sendMessageDelayed(msg, delayInMillis);
+        int timerId = mQnsTimer.registerTimer(msg, delayInMillis);
+        mRestrictionTimers.put(restriction, timerId);
         Log.d(
                 mLogTag,
                 restrictTypeToString(restriction.mRestrictType)
@@ -1276,15 +1371,8 @@ class RestrictManager {
             Log.e(mLogTag, "removeReleaseRestrictionMessage restriction is null");
             return;
         }
-        mHandler.removeMessages(EVENT_RELEASE_RESTRICTION, restriction);
-    }
-
-    protected int getOtherTransport(int transportType) {
-        if (transportType == AccessNetworkConstants.TRANSPORT_TYPE_WLAN) {
-            return AccessNetworkConstants.TRANSPORT_TYPE_WWAN;
-        } else {
-            return AccessNetworkConstants.TRANSPORT_TYPE_WLAN;
-        }
+        mQnsTimer.unregisterTimer(mRestrictionTimers.getOrDefault(restriction, INVALID_ID));
+        mRestrictionTimers.remove(restriction);
     }
 
     void registerRestrictInfoChanged(Handler h, int what) {
@@ -1383,6 +1471,9 @@ class RestrictManager {
         Log.d(mLogTag, "notifyRestrictInfoChanged");
         if (mRestrictInfoRegistrant != null) {
             mRestrictInfoRegistrant.notifyResult(mRestrictInfos);
+
+            // metrics
+            sendRestrictionsForMetrics();
         } else {
             Log.d(mLogTag, "notifyRestrictInfoChanged. no Registrant.");
         }
@@ -1393,17 +1484,13 @@ class RestrictManager {
                         || mImsCallType == QnsConstants.CALL_TYPE_EMERGENCY)
                 && (mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WLAN
                         || mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
-                && mAltEventListener != null) {
+                && mActiveCallTracker != null) {
             int hoRestrictTimeOnLowRtpQuality =
                     mQnsCarrierConfigManager.getHoRestrictedTimeOnLowRTPQuality(mTransportType);
             if (hoRestrictTimeOnLowRtpQuality > 0) {
                 Log.d(mLogTag, "registerLowRtpQualityEvent");
-                mAltEventListener.registerLowRtpQualityEvent(
-                        mNetCapability,
-                        mHandler,
-                        EVENT_LOW_RTP_QUALITY_REPORTED,
-                        null,
-                        mQnsCarrierConfigManager.getRTPMetricsData());
+                mActiveCallTracker.registerLowMediaQualityListener(
+                        mHandler, EVENT_LOW_RTP_QUALITY_REPORTED, null);
             }
         }
     }
@@ -1411,7 +1498,9 @@ class RestrictManager {
     private void unregisterLowRtpQualityEvent() {
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
                 || mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
-            mAltEventListener.unregisterLowRtpQualityEvent(mNetCapability, mHandler);
+            if (mActiveCallTracker != null) {
+                mActiveCallTracker.unregisterLowMediaQualityListener(mHandler);
+            }
         }
     }
 
@@ -1462,9 +1551,7 @@ class RestrictManager {
             case NetworkCapabilities.NET_CAPABILITY_MMS:
             case NetworkCapabilities.NET_CAPABILITY_XCAP:
             case NetworkCapabilities.NET_CAPABILITY_CBS:
-                callType =
-                        mAltEventListener.isIdleState()
-                                ? QnsConstants.CALL_TYPE_IDLE
+                callType = mQnsCallStatusTracker.isCallIdle() ? QnsConstants.CALL_TYPE_IDLE
                                 : QnsConstants.CALL_TYPE_VOICE;
                 if (transportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN) {
                     delayMillis =
@@ -1502,14 +1589,15 @@ class RestrictManager {
         // Transport
         // Type
         if (transportType != AccessNetworkConstants.TRANSPORT_TYPE_INVALID
-                && hasRestrictionType(
-                        getOtherTransport(transportType), RestrictManager.RESTRICT_TYPE_GUARDING)) {
+                && hasRestrictionType(QnsUtils.getOtherTransportType(transportType),
+                RestrictManager.RESTRICT_TYPE_GUARDING)) {
             Log.d(
                     mLogTag,
                     "RESTRICT_TYPE_GUARDING cleared from Guarding for:"
                             + QnsConstants.transportTypeToString(mTransportType));
             // addRestriction() will take care to notify the ANE of Restrict Info status
-            releaseRestriction(getOtherTransport(transportType), RESTRICT_TYPE_GUARDING, true);
+            releaseRestriction(
+                    QnsUtils.getOtherTransportType(transportType), RESTRICT_TYPE_GUARDING, true);
         }
 
         addRestriction(
@@ -1533,6 +1621,10 @@ class RestrictManager {
                         + "  transportType:"
                         + QnsConstants.transportTypeToString(transportType));
         if (throttle) {
+            if (throttleTime < 0) {
+                //FWK send minus value of throttle expiration time, consider anomaly report at here.
+                return;
+            }
             long delayMillis = throttleTime - SystemClock.elapsedRealtime();
             if (delayMillis > 0) {
                 if (mDataConnectionStatusTracker.isActiveState()) {
@@ -1544,11 +1636,15 @@ class RestrictManager {
                                     + throttleTime);
                     mDeferredThrottlingEvent = new Pair<>(transportType, throttleTime);
                 } else {
+                    if (throttleTime == Long.MAX_VALUE || throttleTime == Integer.MAX_VALUE) {
+                        //Keep throttle status until receiving un-throttle event.
+                        delayMillis = 0;
+                    }
                     addRestriction(
                             transportType,
                             RESTRICT_TYPE_THROTTLING,
                             sReleaseEventMap.get(RESTRICT_TYPE_THROTTLING),
-                            (int) delayMillis);
+                            delayMillis);
                 }
             }
         } else {
@@ -1621,5 +1717,25 @@ class RestrictManager {
                         + ", mCallState="
                         + QnsConstants.callStateToString(mCallState));
         pw.println(prefix + "mRestrictInfos=" + mRestrictInfos);
+    }
+
+    private void sendRestrictionsForMetrics() {
+        if (mNetCapability != NetworkCapabilities.NET_CAPABILITY_IMS) {
+            return;
+        }
+        ArrayList<Integer> wlanRestrictions =
+                new ArrayList<>(
+                        mRestrictInfos
+                                .get(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                                .getRestrictionMap()
+                                .keySet());
+        ArrayList<Integer> wwanRestrictions =
+                new ArrayList<>(
+                        mRestrictInfos
+                                .get(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                                .getRestrictionMap()
+                                .keySet());
+        mQnsMetrics.reportAtomForRestrictions(mNetCapability, mSlotId,
+                wlanRestrictions, wwanRestrictions, mQnsCarrierConfigManager.getCarrierId());
     }
 }
