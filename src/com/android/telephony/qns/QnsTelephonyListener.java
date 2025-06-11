@@ -28,6 +28,7 @@ import android.os.HandlerThread;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.Annotation;
 import android.telephony.BarringInfo;
+import android.telephony.CallState;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.NrVopsSupportInfo;
 import android.telephony.PreciseDataConnectionState;
@@ -36,16 +37,20 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import android.telephony.VopsSupportInfo;
+import android.telephony.ims.ImsReasonInfo;
+import android.telephony.ims.MediaQualityStatus;
 import android.util.Log;
-import android.util.SparseArray;
 
 import com.android.internal.annotations.VisibleForTesting;
 
 import java.io.PrintWriter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /*
  * QnsTelephonyListener
@@ -53,8 +58,6 @@ import java.util.concurrent.Executor;
  */
 class QnsTelephonyListener {
 
-    private static final SparseArray<QnsTelephonyListener> sQnsTelephonyListener =
-            new SparseArray<>();
     private static final Archiving<PreciseDataConnectionState>
             sArchivingPreciseDataConnectionState = new Archiving<>();
     private final String mLogTag;
@@ -67,8 +70,14 @@ class QnsTelephonyListener {
     QnsRegistrantList mSrvccStateListener = new QnsRegistrantList();
     QnsRegistrantList mSubscriptionIdListener = new QnsRegistrantList();
     QnsRegistrantList mIwlanServiceStateListener = new QnsRegistrantList();
-    protected HashMap<Integer, QnsRegistrantList> mQnsTelephonyInfoRegistrantMap = new HashMap<>();
-    protected HashMap<Integer, QnsRegistrantList> mNetCapabilityRegistrantMap = new HashMap<>();
+    QnsRegistrantList mImsCallDropDisconnectCauseListener = new QnsRegistrantList();
+    List<Consumer<List<CallState>>> mCallStatesConsumerList = new ArrayList<>();
+    List<Consumer<Integer>> mSrvccStateConsumerList = new ArrayList<>();
+    List<Consumer<MediaQualityStatus>> mMediaQualityConsumerList = new ArrayList<>();
+    protected ConcurrentHashMap<Integer, QnsRegistrantList> mQnsTelephonyInfoRegistrantMap =
+            new ConcurrentHashMap<>();
+    protected ConcurrentHashMap<Integer, QnsRegistrantList> mNetCapabilityRegistrantMap =
+            new ConcurrentHashMap<>();
     protected QnsTelephonyInfo mLastQnsTelephonyInfo = new QnsTelephonyInfo();
     protected QnsTelephonyInfoIms mLastQnsTelephonyInfoIms = new QnsTelephonyInfoIms();
     protected ServiceState mLastServiceState = new ServiceState();
@@ -96,7 +105,7 @@ class QnsTelephonyListener {
             };
 
     /** Default constructor. */
-    private QnsTelephonyListener(@NonNull Context context, int slotIndex) {
+    QnsTelephonyListener(@NonNull Context context, int slotIndex) {
         mLogTag = QnsTelephonyListener.class.getSimpleName() + "_" + slotIndex;
         mSlotIndex = slotIndex;
         mContext = context;
@@ -113,24 +122,6 @@ class QnsTelephonyListener {
             mSubscriptionManager.addOnSubscriptionsChangedListener(
                     new QnsUtils.QnsExecutor(mHandler), mSubscriptionsChangeListener);
         }
-    }
-
-    /**
-     * Gets a QnsImsManager instance
-     *
-     * @param context application context for creating the manager object
-     * @param slotIndex subscription ID
-     * @return the QnsTelephonyListener instance corresponding to the subId
-     */
-    static synchronized QnsTelephonyListener getInstance(
-            @NonNull Context context, int slotIndex) {
-        QnsTelephonyListener qnsTelephonyListener = sQnsTelephonyListener.get(slotIndex);
-        if (qnsTelephonyListener != null) {
-            return qnsTelephonyListener;
-        }
-        qnsTelephonyListener = new QnsTelephonyListener(context, slotIndex);
-        sQnsTelephonyListener.put(slotIndex, qnsTelephonyListener);
-        return qnsTelephonyListener;
     }
 
     private static int registrationStateToServiceState(int registrationState) {
@@ -271,8 +262,7 @@ class QnsTelephonyListener {
      * @param userObj user object.
      * @param notifyImmediately set true if want to notify immediately.
      */
-    void registerCallStateListener(
-            Handler h, int what, Object userObj, boolean notifyImmediately) {
+    void registerCallStateListener(Handler h, int what, Object userObj, boolean notifyImmediately) {
         log("registerCallStateListener");
         if (h != null) {
             QnsRegistrant r = new QnsRegistrant(h, what, userObj);
@@ -332,8 +322,24 @@ class QnsTelephonyListener {
                             NetworkRegistrationInfo.DOMAIN_PS,
                             AccessNetworkConstants.TRANSPORT_TYPE_WLAN);
             if (lastIwlanNrs != null) {
-                r.notifyRegistrant(new QnsAsyncResult(null, lastIwlanNrs.isRegistered(), null));
+                r.notifyRegistrant(
+                        new QnsAsyncResult(null, lastIwlanNrs.isNetworkRegistered(), null));
             }
+        }
+    }
+
+    /**
+     * Register an event for ImsCallDropDisconnectCause changed.
+     *
+     * @param h the Handler to get event.
+     * @param what the event.
+     * @param userObj user object.
+     */
+    void registerImsCallDropDisconnectCauseListener(Handler h, int what, Object userObj) {
+        log("registerImsCallDropDisconnectCauseListener");
+        if (h != null) {
+            QnsRegistrant r = new QnsRegistrant(h, what, userObj);
+            mImsCallDropDisconnectCauseListener.add(r);
         }
     }
 
@@ -375,6 +381,7 @@ class QnsTelephonyListener {
      * @param h the handler to get event.
      */
     void unregisterCallStateChanged(Handler h) {
+        log("unregisterCallStateChanged");
         if (h != null) {
             mCallStateListener.remove(h);
         }
@@ -398,6 +405,7 @@ class QnsTelephonyListener {
      * @param h the handler to get event.
      */
     void unregisterSubscriptionIdChanged(Handler h) {
+        log("unregisterSubscriptionIdChanged");
         if (h != null) {
             mSubscriptionIdListener.remove(h);
         }
@@ -409,8 +417,21 @@ class QnsTelephonyListener {
      * @param h the handler to get event.
      */
     void unregisterIwlanServiceStateChanged(Handler h) {
+        log("unregisterIwlanServiceStateChanged");
         if (h != null) {
             mIwlanServiceStateListener.remove(h);
+        }
+    }
+
+    /**
+     * Unregister an event for ImsCallDropDisconnectCause state changed.
+     *
+     * @param h the handler to get event.
+     */
+    void unregisterImsCallDropDisconnectCauseListener(Handler h) {
+        log("unregisterImsCallDropDisconnectCauseListener");
+        if (h != null) {
+            mImsCallDropDisconnectCauseListener.remove(h);
         }
     }
 
@@ -436,6 +457,10 @@ class QnsTelephonyListener {
             mTelephonyListener.setSrvccStateListener(
                     (int srvccState) -> {
                         onSrvccStateChanged(srvccState);
+                    });
+            mTelephonyListener.setImsCallDisconnectCauseListener(
+                    (ImsReasonInfo imsReasonInfo) -> {
+                        onImsCallDisconnectCauseChanged(imsReasonInfo);
                     });
         }
     }
@@ -482,9 +507,10 @@ class QnsTelephonyListener {
 
         if (newIwlanNrs != null
                 && (oldIwlanNrs == null
-                        || newIwlanNrs.isRegistered() != oldIwlanNrs.isRegistered())) {
-            log("Iwlan is in service: " + newIwlanNrs.isRegistered());
-            notifyIwlanServiceStateInfo(newIwlanNrs.isRegistered());
+                        || newIwlanNrs.isNetworkRegistered()
+                                != oldIwlanNrs.isNetworkRegistered())) {
+            log("Iwlan is in service: " + newIwlanNrs.isNetworkRegistered());
+            notifyIwlanServiceStateInfo(newIwlanNrs.isNetworkRegistered());
         }
 
         NetworkRegistrationInfo newWwanNrs =
@@ -510,15 +536,14 @@ class QnsTelephonyListener {
         if (newWwanNrs != null) {
             newInfo.setDataNetworkType(newWwanNrs.getAccessNetworkTechnology());
             newInfo.setDataRegState(
-                    registrationStateToServiceState(newWwanNrs.getRegistrationState()));
+                    registrationStateToServiceState(newWwanNrs.getNetworkRegistrationState()));
 
             // Event for cellular data roaming registration state changed.
             // Refer roaming state which is not overridden by configs.
-            if (!serviceState.getDataRoamingFromRegistration()) {
+            if (!newWwanNrs.isNetworkRoaming()) {
                 mCoverage = QnsConstants.COVERAGE_HOME;
             } else {
                 mCoverage = QnsConstants.COVERAGE_ROAM;
-                newInfo.setRoamingType(newWwanNrs.getRoamingType());
             }
             newInfo.setRegisteredPlmn(newWwanNrs.getRegisteredPlmn());
             newInfo.setCoverage(mCoverage == QnsConstants.COVERAGE_ROAM);
@@ -530,12 +555,12 @@ class QnsTelephonyListener {
         boolean hasAirplaneModeOnChanged =
                 mLastServiceState.getState() != ServiceState.STATE_POWER_OFF
                         && serviceState.getState() == ServiceState.STATE_POWER_OFF;
-        if ((oldWwanNrs == null || !oldWwanNrs.isRegistered() || hasAirplaneModeOnChanged)
-                && (newWwanNrs != null && newWwanNrs.isRegistered())) {
+        if ((oldWwanNrs == null || !oldWwanNrs.isNetworkRegistered() || hasAirplaneModeOnChanged)
+                && (newWwanNrs != null && newWwanNrs.isNetworkRegistered())) {
             newInfo.setCellularAvailable(true);
         }
-        if ((oldWwanNrs != null && oldWwanNrs.isRegistered())
-                && (newWwanNrs == null || !newWwanNrs.isRegistered())) {
+        if ((oldWwanNrs != null && oldWwanNrs.isNetworkRegistered())
+                && (newWwanNrs == null || !newWwanNrs.isNetworkRegistered())) {
             newInfo.setCellularAvailable(false);
         }
 
@@ -729,6 +754,10 @@ class QnsTelephonyListener {
         mSubscriptionIdListener.notifyResult(subId);
     }
 
+    protected void onImsCallDisconnectCauseChanged(ImsReasonInfo imsReasonInfo) {
+        mImsCallDropDisconnectCauseListener.notifyResult(imsReasonInfo);
+    }
+
     protected void log(String s) {
         Log.d(mLogTag, s);
     }
@@ -743,7 +772,6 @@ class QnsTelephonyListener {
         mQnsTelephonyInfoRegistrantMap.clear();
         mLastPreciseDataConnectionState.clear();
         mIwlanServiceStateListener.removeAll();
-        sQnsTelephonyListener.remove(mSlotIndex);
     }
 
     /** Listener for change of service state. */
@@ -768,9 +796,19 @@ class QnsTelephonyListener {
         void onCallStateChanged(@Annotation.CallState int state);
     }
 
-    protected interface OnSrvccStateListener {
+    protected interface OnSrvccStateChangedCallback {
         /** Notify the Call state changed. */
         void onSrvccStateChanged(@Annotation.SrvccState int state);
+    }
+
+    protected interface OnCallStatesChangedCallback {
+        /** Notify the Call state changed. */
+        void onCallStatesChanged(List<CallState> callStateList);
+    }
+
+    protected interface OnImsCallDisconnectCauseListener {
+        /** Notify the call disconnected cause changed. */
+        void onImsCallDisconnectCauseChanged(@NonNull ImsReasonInfo imsReasonInfo);
     }
 
     protected static class Archiving<V> {
@@ -860,8 +898,6 @@ class QnsTelephonyListener {
                                 && (this.mVopsSupport == ((QnsTelephonyInfoIms) o).getVopsSupport())
                                 && (this.mVopsEmergencySupport
                                         == ((QnsTelephonyInfoIms) o).getVopsEmergencySupport())
-                                && (this.mVoiceBarring
-                                        == ((QnsTelephonyInfoIms) o).getVoiceBarring())
                                 && (this.mEmergencyBarring
                                         == ((QnsTelephonyInfoIms) o).getEmergencyBarring());
             }
@@ -887,8 +923,6 @@ class QnsTelephonyListener {
                     + getDataNetworkType()
                     + ", mCoverage="
                     + mCoverage
-                    + ", mRoamingType="
-                    + getRoamingType()
                     + ", mRegisteredPlmn='"
                     + getRegisteredPlmn()
                     + "'"
@@ -904,13 +938,13 @@ class QnsTelephonyListener {
                 boolean volteRoamingSupported) {
             if (netCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
                 return super.isCellularAvailable()
-                        && (!checkVops || (checkVops && mVopsSupport))
-                        && (!checkBarring || (checkBarring && !mVoiceBarring))
+                        && (!checkVops || mVopsSupport)
+                        && (!checkBarring || !mVoiceBarring)
                         && volteRoamingSupported;
             } else if (netCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
                 return super.isCellularAvailable()
-                        && (!checkVops || (checkVops && mVopsEmergencySupport))
-                        && (!checkBarring || (checkBarring && !mEmergencyBarring));
+                        && (!checkVops || mVopsEmergencySupport)
+                        && (!checkBarring && !mEmergencyBarring);
             }
             return false;
         }
@@ -921,7 +955,6 @@ class QnsTelephonyListener {
         private int mDataRegState;
         private int mDataNetworkType;
         private boolean mCoverage;
-        private int mRoamingType;
         private String mRegisteredPlmn;
         private boolean mCellularAvailable;
 
@@ -932,7 +965,6 @@ class QnsTelephonyListener {
             mCoverage = false; // home
             mCellularAvailable = false; // not available
             mRegisteredPlmn = "";
-            mRoamingType = ServiceState.ROAMING_TYPE_NOT_ROAMING; // home
         }
 
         QnsTelephonyInfo(QnsTelephonyInfo info) {
@@ -942,7 +974,6 @@ class QnsTelephonyListener {
             mCoverage = info.mCoverage;
             mCellularAvailable = info.mCellularAvailable;
             mRegisteredPlmn = info.mRegisteredPlmn;
-            mRoamingType = info.mRoamingType;
         }
 
         int getVoiceNetworkType() {
@@ -969,15 +1000,6 @@ class QnsTelephonyListener {
             mDataNetworkType = dataNetworkType;
         }
 
-        @ServiceState.RoamingType
-        int getRoamingType() {
-            return mRoamingType;
-        }
-
-        void setRoamingType(@ServiceState.RoamingType int roamingType) {
-            mRoamingType = roamingType;
-        }
-
         String getRegisteredPlmn() {
             return mRegisteredPlmn;
         }
@@ -999,7 +1021,6 @@ class QnsTelephonyListener {
                     && mDataRegState == that.mDataRegState
                     && mDataNetworkType == that.mDataNetworkType
                     && mCoverage == that.mCoverage
-                    && mRoamingType == that.mRoamingType
                     && mRegisteredPlmn.equals(that.mRegisteredPlmn)
                     && mCellularAvailable == that.mCellularAvailable;
         }
@@ -1025,8 +1046,6 @@ class QnsTelephonyListener {
                     + mDataNetworkType
                     + ", mCoverage="
                     + mCoverage
-                    + ", mRoamingType="
-                    + mRoamingType
                     + ", mRegisteredPlmn='"
                     + mRegisteredPlmn
                     + "'"
@@ -1058,13 +1077,19 @@ class QnsTelephonyListener {
                     TelephonyCallback.PreciseDataConnectionStateListener,
                     TelephonyCallback.BarringInfoListener,
                     TelephonyCallback.CallStateListener,
-                    TelephonyCallback.SrvccStateListener {
+                    TelephonyCallback.SrvccStateListener,
+                    TelephonyCallback.CallAttributesListener,
+                    TelephonyCallback.MediaQualityStatusChangedListener,
+                    TelephonyCallback.ImsCallDisconnectCauseListener {
         private final Executor mExecutor;
         private OnServiceStateListener mServiceStateListener;
         private OnPreciseDataConnectionStateListener mPreciseDataConnectionStateListener;
         private OnBarringInfoListener mBarringInfoListener;
         private OnCallStateListener mCallStateListener;
-        private OnSrvccStateListener mSrvccStateListener;
+        private OnSrvccStateChangedCallback mSrvccStateCallback;
+        private OnSrvccStateChangedCallback mSrvccStateListener;
+        private OnCallStatesChangedCallback mCallStatesCallback;
+        private OnImsCallDisconnectCauseListener mImsCallDisconnectCauseListener;
         private TelephonyManager mTelephonyManager;
 
         TelephonyListener(Executor executor) {
@@ -1076,8 +1101,7 @@ class QnsTelephonyListener {
             mServiceStateListener = listener;
         }
 
-        void setPreciseDataConnectionStateListener(
-                OnPreciseDataConnectionStateListener listener) {
+        void setPreciseDataConnectionStateListener(OnPreciseDataConnectionStateListener listener) {
             mPreciseDataConnectionStateListener = listener;
         }
 
@@ -1089,8 +1113,20 @@ class QnsTelephonyListener {
             mCallStateListener = listener;
         }
 
-        void setSrvccStateListener(OnSrvccStateListener listener) {
+        void setSrvccStateCallback(OnSrvccStateChangedCallback callback) {
+            mSrvccStateCallback = callback;
+        }
+
+        void setSrvccStateListener(OnSrvccStateChangedCallback listener) {
             mSrvccStateListener = listener;
+        }
+
+        void setCallStatesCallback(OnCallStatesChangedCallback listener) {
+            mCallStatesCallback = listener;
+        }
+
+        void setImsCallDisconnectCauseListener(OnImsCallDisconnectCauseListener listener) {
+            mImsCallDisconnectCauseListener = listener;
         }
 
         /**
@@ -1160,7 +1196,58 @@ class QnsTelephonyListener {
             if (mSrvccStateListener != null) {
                 mSrvccStateListener.onSrvccStateChanged(state);
             }
+            for (Consumer<Integer> consumer : mSrvccStateConsumerList) {
+                consumer.accept(state);
+            }
         }
+
+        @Override
+        public void onCallStatesChanged(List<CallState> callStateList) {
+            for (Consumer<List<CallState>> consumer : mCallStatesConsumerList) {
+                consumer.accept(callStateList);
+            }
+            if (mCallStatesCallback != null) {
+                mCallStatesCallback.onCallStatesChanged(callStateList);
+            }
+        }
+
+        @Override
+        public void onMediaQualityStatusChanged(MediaQualityStatus status) {
+            for (Consumer<MediaQualityStatus> consumer : mMediaQualityConsumerList) {
+                consumer.accept(status);
+            }
+        }
+
+        @Override
+        public void onImsCallDisconnectCauseChanged(@NonNull ImsReasonInfo imsReasonInfo) {
+            if (mImsCallDisconnectCauseListener != null) {
+                mImsCallDisconnectCauseListener.onImsCallDisconnectCauseChanged(imsReasonInfo);
+            }
+        }
+    }
+
+    void addCallStatesChangedCallback(Consumer<List<CallState>> consumer) {
+        mCallStatesConsumerList.add(consumer);
+    }
+
+    void removeCallStatesChangedCallback(Consumer<List<CallState>> consumer) {
+        mCallStatesConsumerList.remove(consumer);
+    }
+
+    void addSrvccStateChangedCallback(Consumer<Integer> consumer) {
+        mSrvccStateConsumerList.add(consumer);
+    }
+
+    void removeSrvccStateChangedCallback(Consumer<Integer> consumer) {
+        mSrvccStateConsumerList.remove(consumer);
+    }
+
+    void addMediaQualityStatusCallback(Consumer<MediaQualityStatus> consumer) {
+        mMediaQualityConsumerList.add(consumer);
+    }
+
+    void removeMediaQualityStatusCallback(Consumer<MediaQualityStatus> consumer) {
+        mMediaQualityConsumerList.remove(consumer);
     }
 
     /**

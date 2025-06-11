@@ -16,9 +16,6 @@
 
 package com.android.telephony.qns;
 
-import static android.telephony.ServiceState.ROAMING_TYPE_DOMESTIC;
-import static android.telephony.ServiceState.ROAMING_TYPE_INTERNATIONAL;
-
 import android.content.Context;
 import android.net.NetworkCapabilities;
 import android.os.Handler;
@@ -29,6 +26,7 @@ import android.telephony.AccessNetworkConstants;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
+import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ProvisioningManager;
 import android.util.Log;
 
@@ -60,31 +58,40 @@ class AccessNetworkEvaluator {
     private static final int EVENT_RESTRICT_INFO_CHANGED = EVENT_BASE + 4;
     private static final int EVENT_SET_CALL_TYPE = EVENT_BASE + 5;
     private static final int EVENT_DATA_CONNECTION_STATE_CHANGED = EVENT_BASE + 6;
-    private static final int EVENT_EMERGENCY_PREFERRED_TRANSPORT_TYPE_CHANGED = EVENT_BASE + 7;
     private static final int EVENT_PROVISIONING_INFO_CHANGED = EVENT_BASE + 8;
-    private static final int EVENT_WFC_ACTIVATION_WITH_IWLAN_CONNECTION_REQUIRED = EVENT_BASE + 9;
     private static final int EVENT_IMS_REGISTRATION_STATE_CHANGED = EVENT_BASE + 10;
     private static final int EVENT_WIFI_RTT_STATUS_CHANGED = EVENT_BASE + 11;
+    private static final int EVENT_SIP_DIALOG_SESSION_STATE_CHANGED = EVENT_BASE + 12;
+    private static final int EVENT_IMS_CALL_DISCONNECT_CAUSE_CHANGED = EVENT_BASE + 13;
     private static final int EVALUATE_SPECIFIC_REASON_NONE = 0;
     private static final int EVALUATE_SPECIFIC_REASON_IWLAN_DISABLE = 1;
+    private static final int EVALUATE_SPECIFIC_REASON_DATA_DISCONNECTED = 2;
+    private static final int EVALUATE_SPECIFIC_REASON_DATA_FAILED = 3;
+    private static final int EVALUATE_SPECIFIC_REASON_DATA_CONNECTED = 4;
+
     protected final int mSlotIndex;
     protected final Context mContext;
     private final String mLogTag;
     private final int mNetCapability;
-    @VisibleForTesting protected final Handler mHandler;
+    @VisibleForTesting
+    protected final Handler mHandler;
     private final HandlerThread mHandlerThread;
     private final RestrictManager mRestrictManager;
     protected QnsCarrierConfigManager mConfigManager;
+    protected QnsComponents mQnsComponents;
     protected QualityMonitor mWifiQualityMonitor;
     protected QualityMonitor mCellularQualityMonitor;
     protected CellularNetworkStatusTracker mCellularNetworkStatusTracker;
     protected IwlanNetworkStatusTracker mIwlanNetworkStatusTracker;
     protected DataConnectionStatusTracker mDataConnectionStatusTracker;
     protected QnsEventDispatcher mQnsEventDispatcher;
-    protected AlternativeEventListener mAltEventListener;
+    protected QnsCallStatusTracker mCallStatusTracker;
     protected QnsProvisioningListener mQnsProvisioningListener;
     protected QnsImsManager mQnsImsManager;
     protected WifiBackhaulMonitor mWifiBackhaulMonitor;
+    protected QnsTelephonyListener mQnsTelephonyListener;
+    // for metric
+    protected QnsMetrics mQnsMetrics;
 
     protected int mCellularAccessNetworkType = AccessNetworkType.UNKNOWN;
     protected boolean mCellularAvailable = false;
@@ -111,21 +118,25 @@ class AccessNetworkEvaluator {
     private boolean mIsRttCheckSuccess = false;
     private QnsProvisioningListener.QnsProvisioningInfo mLastProvisioningInfo =
             new QnsProvisioningListener.QnsProvisioningInfo();
+    private boolean mSipDialogSessionState = false;
+    private int mCachedTransportTypeForEmergencyInitialConnect =
+            AccessNetworkConstants.TRANSPORT_TYPE_INVALID;
+    private int mLastEvaluateSpecificReason = EVALUATE_SPECIFIC_REASON_NONE;
 
-    AccessNetworkEvaluator(int slotIndex, int netCapability, Context context) {
-
+    AccessNetworkEvaluator(QnsComponents qnsComponents, int netCapability, int slotIndex) {
+        mNetCapability = netCapability;
+        mQnsComponents = qnsComponents;
+        mSlotIndex = slotIndex;
+        mContext = mQnsComponents.getContext();
         mLogTag =
                 QnsConstants.QNS_TAG
                         + "_"
                         + AccessNetworkEvaluator.class.getSimpleName()
                         + "_"
-                        + slotIndex
+                        + mSlotIndex
                         + "_"
                         + QnsUtils.getNameOfNetCapability(netCapability);
         // load configurations & sort by purpose.
-        mSlotIndex = slotIndex;
-        mNetCapability = netCapability;
-        mContext = context;
 
         log("created AccessNetworkEvaluator");
 
@@ -136,38 +147,38 @@ class AccessNetworkEvaluator {
         mHandler = new EvaluatorEventHandler(mHandlerThread.getLooper());
         Executor executor = new QnsUtils.QnsExecutor(mHandler);
 
-        mConfigManager = QnsCarrierConfigManager.getInstance(context, slotIndex);
-        mAltEventListener = AlternativeEventListener.getInstance(context, slotIndex);
-        mQnsProvisioningListener = QnsProvisioningListener.getInstance(context, slotIndex);
-        mIwlanNetworkStatusTracker = IwlanNetworkStatusTracker.getInstance(context);
+        mConfigManager = mQnsComponents.getQnsCarrierConfigManager(mSlotIndex);
+        mCallStatusTracker = mQnsComponents.getQnsCallStatusTracker(mSlotIndex);
+        mQnsProvisioningListener = mQnsComponents.getQnsProvisioningListener(mSlotIndex);
+        mIwlanNetworkStatusTracker = mQnsComponents.getIwlanNetworkStatusTracker();
         mDataConnectionStatusTracker =
                 new DataConnectionStatusTracker(
-                        mContext, mHandlerThread.getLooper(), mSlotIndex, mNetCapability);
-        mQnsImsManager = QnsImsManager.getInstance(context, slotIndex);
-        mWifiBackhaulMonitor = WifiBackhaulMonitor.getInstance(mContext, mSlotIndex);
+                        mQnsComponents.getQnsTelephonyListener(mSlotIndex),
+                        mHandlerThread.getLooper(),
+                        mSlotIndex,
+                        mNetCapability);
+        mQnsImsManager = mQnsComponents.getQnsImsManager(mSlotIndex);
+        mWifiBackhaulMonitor = mQnsComponents.getWifiBackhaulMonitor(mSlotIndex);
+        mQnsTelephonyListener = mQnsComponents.getQnsTelephonyListener(mSlotIndex);
+        mQnsMetrics = mQnsComponents.getQnsMetrics();
 
         // Pre-Conditions
-        mCellularNetworkStatusTracker =
-                CellularNetworkStatusTracker.getInstance(context, slotIndex);
-        mQnsEventDispatcher = QnsEventDispatcher.getInstance(context, slotIndex);
+        mCellularNetworkStatusTracker = mQnsComponents.getCellularNetworkStatusTracker(mSlotIndex);
+        mQnsEventDispatcher = mQnsComponents.getQnsEventDispatcher(mSlotIndex);
         mThresholdListener = new ThresholdListener(executor);
 
         // Post-Conditions
-        mWifiQualityMonitor =
-                QualityMonitor.getInstance(
-                        context, AccessNetworkConstants.TRANSPORT_TYPE_WLAN, slotIndex);
-        mCellularQualityMonitor =
-                QualityMonitor.getInstance(
-                        context, AccessNetworkConstants.TRANSPORT_TYPE_WWAN, slotIndex);
+        mWifiQualityMonitor = mQnsComponents.getWifiQualityMonitor();
+        mCellularQualityMonitor = mQnsComponents.getCellularQualityMonitor(mSlotIndex);
 
         // Evaluates
         mRestrictManager =
                 new RestrictManager(
-                        mContext,
+                        mQnsComponents,
                         mHandler.getLooper(),
-                        mSlotIndex,
                         mNetCapability,
-                        mDataConnectionStatusTracker);
+                        mDataConnectionStatusTracker,
+                        mSlotIndex);
 
         mHandler.post(() -> buildAccessNetworkSelectionPolicy(false));
         initLastNotifiedQualifiedNetwork();
@@ -177,45 +188,38 @@ class AccessNetworkEvaluator {
 
     @VisibleForTesting
     AccessNetworkEvaluator(
-            int slotIndex,
+            QnsComponents qnsComponents,
             int netCapability,
-            Context context,
             RestrictManager restrictManager,
-            QnsCarrierConfigManager configManager,
-            QualityMonitor wifiQualityMonitor,
-            QualityMonitor cellularQualityMonitor,
-            CellularNetworkStatusTracker cellularNetworkStatusTracker,
-            IwlanNetworkStatusTracker iwlanNetworkStatusTracker,
             DataConnectionStatusTracker dataConnectionStatusTracker,
-            QnsEventDispatcher qnsEventDispatcher,
-            AlternativeEventListener altEventListener,
-            QnsProvisioningListener qnsProvisioningListener,
-            QnsImsManager qnsImsManager,
-            WifiBackhaulMonitor wifiBackhaulMonitor) {
+            int slotIndex) {
+        mQnsComponents = qnsComponents;
+        mSlotIndex = slotIndex;
         mLogTag =
                 QnsConstants.QNS_TAG
                         + "_"
                         + AccessNetworkEvaluator.class.getSimpleName()
                         + "_"
-                        + slotIndex
+                        + mSlotIndex
                         + "_"
                         + QnsUtils.getNameOfNetCapability(netCapability);
         // load configurations & sort by purpose.
-        mSlotIndex = slotIndex;
         mNetCapability = netCapability;
-        mContext = context;
+        mContext = mQnsComponents.getContext();
         mRestrictManager = restrictManager;
-        mConfigManager = configManager;
-        mWifiQualityMonitor = wifiQualityMonitor;
-        mCellularQualityMonitor = cellularQualityMonitor;
-        mCellularNetworkStatusTracker = cellularNetworkStatusTracker;
-        mIwlanNetworkStatusTracker = iwlanNetworkStatusTracker;
+        mConfigManager = mQnsComponents.getQnsCarrierConfigManager(mSlotIndex);
+        mWifiQualityMonitor = mQnsComponents.getWifiQualityMonitor();
+        mCellularQualityMonitor = mQnsComponents.getCellularQualityMonitor(mSlotIndex);
+        mCellularNetworkStatusTracker = mQnsComponents.getCellularNetworkStatusTracker(mSlotIndex);
+        mIwlanNetworkStatusTracker = mQnsComponents.getIwlanNetworkStatusTracker();
         mDataConnectionStatusTracker = dataConnectionStatusTracker;
-        mQnsEventDispatcher = qnsEventDispatcher;
-        mAltEventListener = altEventListener;
-        mQnsProvisioningListener = qnsProvisioningListener;
-        mQnsImsManager = qnsImsManager;
-        mWifiBackhaulMonitor = wifiBackhaulMonitor;
+        mQnsEventDispatcher = mQnsComponents.getQnsEventDispatcher(mSlotIndex);
+        mCallStatusTracker = mQnsComponents.getQnsCallStatusTracker(mSlotIndex);
+        mQnsProvisioningListener = mQnsComponents.getQnsProvisioningListener(mSlotIndex);
+        mQnsImsManager = mQnsComponents.getQnsImsManager(mSlotIndex);
+        mWifiBackhaulMonitor = mQnsComponents.getWifiBackhaulMonitor(mSlotIndex);
+        mQnsTelephonyListener = mQnsComponents.getQnsTelephonyListener(mSlotIndex);
+        mQnsMetrics = mQnsComponents.getQnsMetrics();
         mHandlerThread =
                 new HandlerThread(AccessNetworkEvaluator.class.getSimpleName() + mNetCapability);
         mHandlerThread.start();
@@ -249,20 +253,24 @@ class AccessNetworkEvaluator {
                 && evaluateAvailability(
                         AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
                         isAllowed(AccessNetworkConstants.TRANSPORT_TYPE_WWAN))) {
-            mHandler.post(() -> evaluate());
+            mHandler.post(this::evaluate);
         }
+        mLastEvaluateSpecificReason = EVALUATE_SPECIFIC_REASON_NONE;
     }
 
     void close() {
         log("close");
+        mHandler.post(this::onClose);
         mHandlerThread.quitSafely();
+    }
+
+    private void onClose() {
         notifyForQualifiedNetworksChanged(getInitialAccessNetworkTypes());
         initLastNotifiedQualifiedNetwork();
         unregisterListeners();
         mQualifiedNetworksChangedRegistrants.removeAll();
         mDataConnectionStatusTracker.close();
         mRestrictManager.close();
-        mWifiBackhaulMonitor.close();
     }
 
     void registerForQualifiedNetworksChanged(Handler h, int what) {
@@ -327,15 +335,22 @@ class AccessNetworkEvaluator {
         QualifiedNetworksInfo info = new QualifiedNetworksInfo(mNetCapability, accessNetworkTypes);
         QnsAsyncResult ar = new QnsAsyncResult(null, info, null);
         mQualifiedNetworksChangedRegistrants.notifyRegistrants(ar);
+
+        // metrics
+        sendMetricsForQualifiedNetworks(info);
     }
 
     private void initSettings() {
-        mWfcPlatformEnabled = QnsUtils.isWfcEnabledByPlatform(mContext, mSlotIndex);
-        mSettingWfcEnabled = QnsUtils.isWfcEnabled(mContext, mSlotIndex, false);
-        mSettingWfcMode = QnsUtils.getWfcMode(mContext, mSlotIndex, false);
-        mSettingWfcRoamingEnabled = QnsUtils.isWfcEnabled(mContext, mSlotIndex, true);
-        mSettingWfcRoamingMode = QnsUtils.getWfcMode(mContext, mSlotIndex, true);
+        mWfcPlatformEnabled = QnsUtils.isWfcEnabledByPlatform(mQnsImsManager);
+        mSettingWfcEnabled = QnsUtils.isWfcEnabled(mQnsImsManager, mQnsProvisioningListener, false);
+        mSettingWfcMode = QnsUtils.getWfcMode(mQnsImsManager, false);
+        mSettingWfcRoamingEnabled =
+                QnsUtils.isWfcEnabled(mQnsImsManager, mQnsProvisioningListener, true);
+        mSettingWfcRoamingMode = QnsUtils.getWfcMode(mQnsImsManager, true);
         mAllowIwlanForWfcActivation = false;
+        mSipDialogSessionState = false;
+        mCachedTransportTypeForEmergencyInitialConnect =
+                AccessNetworkConstants.TRANSPORT_TYPE_INVALID;
         log(
                 "WfcSettings. mWfcPlatformEnabled:"
                         + mWfcPlatformEnabled
@@ -361,20 +376,17 @@ class AccessNetworkEvaluator {
                 mHandler, EVENT_DATA_CONNECTION_STATE_CHANGED);
         mQnsImsManager.registerImsRegistrationStatusChanged(
                 mHandler, EVENT_IMS_REGISTRATION_STATE_CHANGED);
+        mQnsImsManager.registerSipDialogSessionStateChanged(
+                mHandler, EVENT_SIP_DIALOG_SESSION_STATE_CHANGED);
         mCellularNetworkStatusTracker.registerQnsTelephonyInfoChanged(
                 mNetCapability, mHandler, EVENT_QNS_TELEPHONY_INFO_CHANGED);
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
                 || mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
-            mAltEventListener.registerCallTypeChangedListener(
+            mCallStatusTracker.registerCallTypeChangedListener(
                     mNetCapability, mHandler, EVENT_SET_CALL_TYPE, null);
         }
-        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
-            mAltEventListener.registerEmergencyPreferredTransportTypeChanged(
-                    mHandler, EVENT_EMERGENCY_PREFERRED_TRANSPORT_TYPE_CHANGED, null);
-        }
+
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
-            mAltEventListener.registerTryWfcConnectionStateListener(
-                    mHandler, EVENT_WFC_ACTIVATION_WITH_IWLAN_CONNECTION_REQUIRED, null);
             if (mWifiBackhaulMonitor.isRttCheckEnabled()) {
                 mWifiBackhaulMonitor.registerForRttStatusChange(
                         mHandler, EVENT_WIFI_RTT_STATUS_CHANGED);
@@ -382,6 +394,10 @@ class AccessNetworkEvaluator {
         }
         mQnsProvisioningListener.registerProvisioningItemInfoChanged(
                 mHandler, EVENT_PROVISIONING_INFO_CHANGED, null, true);
+        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
+            mQnsTelephonyListener.registerImsCallDropDisconnectCauseListener(
+                    mHandler, EVENT_IMS_CALL_DISCONNECT_CAUSE_CHANGED, null);
+        }
         List<Integer> events = new ArrayList<>();
         events.add(QnsEventDispatcher.QNS_EVENT_WFC_ENABLED);
         events.add(QnsEventDispatcher.QNS_EVENT_WFC_DISABLED);
@@ -396,6 +412,8 @@ class AccessNetworkEvaluator {
         events.add(QnsEventDispatcher.QNS_EVENT_WFC_PLATFORM_ENABLED);
         events.add(QnsEventDispatcher.QNS_EVENT_WFC_PLATFORM_DISABLED);
         events.add(QnsEventDispatcher.QNS_EVENT_SIM_ABSENT);
+        events.add(QnsEventDispatcher.QNS_EVENT_TRY_WFC_ACTIVATION);
+        events.add(QnsEventDispatcher.QNS_EVENT_CANCEL_TRY_WFC_ACTIVATION);
         mQnsEventDispatcher.registerEvent(events, mHandler);
         mRestrictManager.registerRestrictInfoChanged(mHandler, EVENT_RESTRICT_INFO_CHANGED);
     }
@@ -406,18 +424,18 @@ class AccessNetworkEvaluator {
         mCellularQualityMonitor.unregisterThresholdChange(mNetCapability, mSlotIndex);
         mDataConnectionStatusTracker.unRegisterDataConnectionStatusChanged(mHandler);
         mQnsImsManager.unregisterImsRegistrationStatusChanged(mHandler);
+        mQnsImsManager.unregisterSipDialogSessionStateChanged(mHandler);
         mCellularNetworkStatusTracker.unregisterQnsTelephonyInfoChanged(mNetCapability, mHandler);
         mIwlanNetworkStatusTracker.unregisterIwlanNetworksChanged(mSlotIndex, mHandler);
-        mAltEventListener.unregisterLowRtpQualityEvent(mNetCapability, mHandler);
         if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
                 || mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
-            mAltEventListener.unregisterCallTypeChangedListener(mNetCapability, mHandler);
+            mCallStatusTracker.unregisterCallTypeChangedListener(mNetCapability, mHandler);
             if (mWifiBackhaulMonitor.isRttCheckEnabled()) {
                 mWifiBackhaulMonitor.unRegisterForRttStatusChange(mHandler);
             }
         }
-        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
-            mAltEventListener.unregisterEmergencyPreferredTransportTypeChanged();
+        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
+            mQnsTelephonyListener.unregisterImsCallDropDisconnectCauseListener(mHandler);
         }
         mQnsProvisioningListener.unregisterProvisioningItemInfoChanged(mHandler);
         mQnsEventDispatcher.unregisterEvent(mHandler);
@@ -450,7 +468,7 @@ class AccessNetworkEvaluator {
                     QnsUtils.getCellularAccessNetworkType(
                             infoIms.getDataRegState(), infoIms.getDataNetworkType());
 
-            int coverage = getCoverage(infoIms, mNetCapability);
+            int coverage = getCoverage(infoIms);
             if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
                     && infoIms.isCellularAvailable()) {
                 checkVoPs = vopsCheckRequired(cellularAccessNetworkType, coverage, mCallType);
@@ -495,7 +513,7 @@ class AccessNetworkEvaluator {
                     "onQnsTelephonyInfoChanged cellularAccessNetworkType:"
                             + mCellularAccessNetworkType);
         }
-        int coverage = getCoverage(info, mNetCapability);
+        int coverage = getCoverage(info);
         if (mCoverage != coverage) {
             mCoverage = coverage;
             needEvaluate = true;
@@ -509,36 +527,11 @@ class AccessNetworkEvaluator {
     }
 
     @VisibleForTesting
-    int getCoverage(QnsTelephonyListener.QnsTelephonyInfo info, int netCapability) {
+    int getCoverage(QnsTelephonyListener.QnsTelephonyInfo info) {
         if (DBG) {
-            log(
-                    "getCoverage roaming?"
-                            + info.isCoverage()
-                            + " roamingType:"
-                            + info.getRoamingType()
-                            + " registeredPlmn:"
-                            + info.getRegisteredPlmn());
+            log("getCoverage roaming=" + info.isCoverage());
         }
         if (info.isCoverage()) {
-            if (mConfigManager.needToCheckInternationalRoaming(netCapability)) {
-                if (DBG) log("needToCheckInternationalRoaming : true ");
-                if (info.getRoamingType() == ROAMING_TYPE_INTERNATIONAL) {
-                    if (mConfigManager.isDefinedDomesticRoamingPlmn(info.getRegisteredPlmn())) {
-                        if (DBG) log("isDefinedDomesticRoamingPlmn : true ");
-                        return QnsConstants.COVERAGE_HOME;
-                    } else {
-                        return QnsConstants.COVERAGE_ROAM;
-                    }
-                } else if (info.getRoamingType() == ROAMING_TYPE_DOMESTIC) {
-                    if (mConfigManager.isDefinedInternationalRoamingPlmn(
-                            info.getRegisteredPlmn())) {
-                        if (DBG) log("isDefinedInternationalRoamingPlmn : true");
-                        return QnsConstants.COVERAGE_ROAM;
-                    } else {
-                        return QnsConstants.COVERAGE_HOME;
-                    }
-                }
-            }
             return QnsConstants.COVERAGE_ROAM;
         } else {
             return QnsConstants.COVERAGE_HOME;
@@ -547,7 +540,9 @@ class AccessNetworkEvaluator {
 
     protected void onIwlanNetworkStatusChanged(IwlanAvailabilityInfo info) {
         if (info != null) {
-            mIwlanAvailable = info.getIwlanAvailable();
+            if (mIwlanAvailable != info.getIwlanAvailable()) {
+                mIwlanAvailable = info.getIwlanAvailable();
+            }
             mIsCrossWfc = info.isCrossWfc();
             log("onIwlanNetworkStatusChanged IwlanAvailable:" + mIwlanAvailable);
             if (info.getNotifyIwlanDisabled()) {
@@ -663,8 +658,17 @@ class AccessNetworkEvaluator {
     @VisibleForTesting
     void onTryWfcConnectionStateChanged(boolean isEnabled) {
         log("onTryWfcConnectionStateChanged enabled:" + isEnabled);
+        int timeout = mConfigManager.getVowifiRegistrationTimerForVowifiActivation();
+
         if (mAllowIwlanForWfcActivation == isEnabled) {
             return;
+        }
+        if (isEnabled) {
+            mHandler.sendEmptyMessageDelayed(
+                    QnsEventDispatcher.QNS_EVENT_CANCEL_TRY_WFC_ACTIVATION,
+                    timeout + /* milliseconds */ 3000);
+        } else {
+            mHandler.removeMessages(QnsEventDispatcher.QNS_EVENT_CANCEL_TRY_WFC_ACTIVATION);
         }
         mAllowIwlanForWfcActivation = isEnabled;
         evaluate();
@@ -676,6 +680,10 @@ class AccessNetworkEvaluator {
                 && callType == QnsConstants.CALL_TYPE_EMERGENCY) {
             if (!mDataConnectionStatusTracker.isActiveState()) return;
         }
+
+        // metrics
+        sendMetricsForCallTypeChanged(mCallType, callType);
+
         mCallType = callType;
         mRestrictManager.setQnsCallType(mCallType);
         log("onSetCallType CallType:" + mCallType);
@@ -686,53 +694,106 @@ class AccessNetworkEvaluator {
         evaluate();
     }
 
-    private void onEmergencyPreferredTransportTypeChanged(
+    void onEmergencyPreferredTransportTypeChanged(
             @AccessNetworkConstants.TransportType int transport) {
         if (mNetCapability != NetworkCapabilities.NET_CAPABILITY_EIMS) {
             return;
         }
-        log(
-                "onEmergencyPreferredTransportTypeChanged transport:"
-                        + QnsConstants.transportTypeToString(transport));
-        if (mDataConnectionStatusTracker.isInactiveState()) {
-            int accessNetwork;
-            List<Integer> accessNetworkTypes = new ArrayList<>();
-            if (transport == AccessNetworkConstants.TRANSPORT_TYPE_WLAN) {
-                accessNetwork = AccessNetworkType.IWLAN;
-                accessNetworkTypes.add(accessNetwork);
-            } else {
-                accessNetwork = mCellularAccessNetworkType;
-                if (accessNetwork != AccessNetworkType.UNKNOWN) {
-                    accessNetworkTypes.add(accessNetwork);
+        mHandler.post(() -> {
+                    log(
+                            "onEmergencyPreferredTransportTypeChanged transport:"
+                                    + QnsConstants.transportTypeToString(transport));
+                    if (mDataConnectionStatusTracker.isInactiveState()
+                            || (mDataConnectionStatusTracker.isActiveState()
+                                    && mCallType == QnsConstants.CALL_TYPE_IDLE)) {
+                        // If data network state is inactive OR active but call is not active yet,
+                        // QNS will follow domain selection's decision.
+                        enforceNotifyQualifiedNetworksWithTransportType(transport);
+                    } else {
+                        log(
+                                "cache transportType for emergency: "
+                                        + QnsConstants.transportTypeToString(transport));
+                        mCachedTransportTypeForEmergencyInitialConnect = transport;
+                    }
                 }
-            }
-            updateLastNotifiedQualifiedNetwork(accessNetworkTypes);
-            notifyForQualifiedNetworksChanged(accessNetworkTypes);
-        }
+        );
     }
 
-    private void onDataConnectionStateChanged(
+    private void enforceNotifyQualifiedNetworksWithTransportType(
+            @AccessNetworkConstants.TransportType int transportType) {
+        List<Integer> accessNetworkTypes = new ArrayList<>();
+        if (transportType == AccessNetworkConstants.TRANSPORT_TYPE_WLAN) {
+            accessNetworkTypes.add(AccessNetworkType.IWLAN);
+        } else if (mCellularAccessNetworkType != AccessNetworkType.UNKNOWN) {
+            accessNetworkTypes.add(mCellularAccessNetworkType);
+        }
+        updateLastNotifiedQualifiedNetwork(accessNetworkTypes);
+        notifyForQualifiedNetworksChanged(accessNetworkTypes);
+    }
+
+    @VisibleForTesting
+    void onDataConnectionStateChanged(
             DataConnectionStatusTracker.DataConnectionChangedInfo info) {
         log("onDataConnectionStateChanged info:" + info);
         boolean needEvaluate = false;
+        int evaluateSpecificReason = EVALUATE_SPECIFIC_REASON_NONE;
         switch (info.getEvent()) {
             case DataConnectionStatusTracker.EVENT_DATA_CONNECTION_DISCONNECTED:
-                needEvaluate = true;
-                initLastNotifiedQualifiedNetwork();
-                if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
-                    if (mAltEventListener != null) mAltEventListener.clearNormalCallInfo();
+                evaluateSpecificReason = EVALUATE_SPECIFIC_REASON_DATA_DISCONNECTED;
+                if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
+                    // If FWK guided emergency's transport type during data connected state, notify
+                    // the transport type when the data connection is disconnected.
+                    notifyCachedTransportTypeForEmergency();
+                    // When cellular is not available, CellularQualityMonitor will stop listening to
+                    // TelephonyCallback. Thresholds for Emergency apn may not be reset as ANE for
+                    // emergency only evaluates while data is connected. CellularQualityMonitor will
+                    // not listen to TelephonyCallback again until the set of threshold values
+                    // changed. Resetting thresholds for emergency after the emergency connection
+                    // disconnects.
+                    unregisterThresholdToQualityMonitor();
+                } else {
+                    needEvaluate = true;
+                    initLastNotifiedQualifiedNetwork();
                 }
-                mCallType = QnsConstants.CALL_TYPE_IDLE;
                 break;
             case DataConnectionStatusTracker.EVENT_DATA_CONNECTION_CONNECTED:
+                evaluateSpecificReason = EVALUATE_SPECIFIC_REASON_DATA_CONNECTED;
                 mHandler.post(() -> onDataConnectionConnected(info.getTransportType()));
                 break;
             case DataConnectionStatusTracker.EVENT_DATA_CONNECTION_FAILED:
-                needEvaluate = true;
+                evaluateSpecificReason = EVALUATE_SPECIFIC_REASON_DATA_FAILED;
+                if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
+                    // If FWK guided emergency's transport type during data connecting state, notify
+                    // the transport type when the data connection is failed.
+                    notifyCachedTransportTypeForEmergency();
+                    // When cellular is not available, CellularQualityMonitor will stop listening to
+                    // TelephonyCallback. Thresholds for Emergency apn may not be reset as ANE for
+                    // emergency only evaluates while data is connected. CellularQualityMonitor will
+                    // not listen to TelephonyCallback again until the set of threshold values
+                    // changed. Resetting thresholds for emergency after the emergency connection
+                    // disconnects.
+                    unregisterThresholdToQualityMonitor();
+                } else {
+                    needEvaluate = true;
+                }
                 break;
         }
+
+        // metrics
+        sendMetricsForDataConnectionChanged(info);
+
         if (needEvaluate) {
-            evaluate();
+            evaluate(evaluateSpecificReason);
+        }
+    }
+
+    private void notifyCachedTransportTypeForEmergency() {
+        if (mCachedTransportTypeForEmergencyInitialConnect
+                != AccessNetworkConstants.TRANSPORT_TYPE_INVALID) {
+            enforceNotifyQualifiedNetworksWithTransportType(
+                    mCachedTransportTypeForEmergencyInitialConnect);
+            mCachedTransportTypeForEmergencyInitialConnect =
+                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID;
         }
     }
 
@@ -871,6 +932,39 @@ class AccessNetworkEvaluator {
         }
     }
 
+    protected void onSipDialogSessionStateChanged(boolean isActive) {
+        if (mConfigManager.getSipDialogSessionPolicy()
+                == QnsConstants.SIP_DIALOG_SESSION_POLICY_NONE) {
+            mSipDialogSessionState = false;
+            return;
+        }
+        if (mSipDialogSessionState != isActive) {
+            mSipDialogSessionState = isActive;
+            log("onSipDialogSessionStateChanged isActive:" + isActive);
+            evaluate();
+        }
+    }
+
+    protected void onImsCallDisconnectCauseChanged(ImsReasonInfo imsReasonInfo) {
+        if (imsReasonInfo == null) {
+            return;
+        }
+        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
+                && imsReasonInfo.getCode() == ImsReasonInfo.CODE_MEDIA_NO_DATA) {
+            log(
+                    "onImsCallDisconnectCauseChanged: iwlanAvailable="
+                            + mIwlanAvailable
+                            + " cellularAvailable="
+                            + mCellularAvailable
+                            + " imsReasonInfo="
+                            + imsReasonInfo);
+            if (mIwlanAvailable && mCellularAvailable) {
+                // metrics
+                sendMetricsForImsCallDropStats();
+            }
+        }
+    }
+
     protected void onCellularQualityChanged(Threshold[] ths) {
         if (ths == null || ths.length == 0) {
             log("onCellularQualityChanged: E threshold is null");
@@ -916,7 +1010,7 @@ class AccessNetworkEvaluator {
             return true;
         }
         if ((mCoverage == QnsConstants.COVERAGE_ROAM
-                        || mIwlanNetworkStatusTracker.isInternationalRoaming(mContext, mSlotIndex))
+                        || mIwlanNetworkStatusTracker.isInternationalRoaming(mSlotIndex))
                 && mSettingWfcRoamingEnabled) {
             return true;
         }
@@ -941,37 +1035,37 @@ class AccessNetworkEvaluator {
 
     private void validateWfcSettingsAndUpdate() {
         boolean roaming = (mCoverage == QnsConstants.COVERAGE_ROAM);
-        boolean wfcSetting = QnsUtils.isWfcEnabled(mContext, mSlotIndex, roaming);
+        boolean wfcSetting =
+                QnsUtils.isWfcEnabled(mQnsImsManager, mQnsProvisioningListener, roaming);
         if (roaming && mSettingWfcRoamingEnabled != wfcSetting) {
             log("validateWfcSettingsAndUpdate, found wfc roaming setting mismatch");
             if (wfcSetting) {
                 mWfcPlatformEnabled = true;
                 mSettingWfcRoamingEnabled = true;
             } else {
-                mWfcPlatformEnabled = QnsUtils.isWfcEnabledByPlatform(mContext, mSlotIndex);
+                mWfcPlatformEnabled = QnsUtils.isWfcEnabledByPlatform(mQnsImsManager);
                 mSettingWfcRoamingEnabled = false;
             }
-            mSettingWfcRoamingMode = QnsUtils.getWfcMode(mContext, mSlotIndex, true);
+            mSettingWfcRoamingMode = QnsUtils.getWfcMode(mQnsImsManager, true);
         } else if (!roaming && mSettingWfcEnabled != wfcSetting) {
             log("validateWfcSettingsAndUpdate, found wfc setting mismatch");
             if (wfcSetting) {
                 mWfcPlatformEnabled = true;
                 mSettingWfcEnabled = true;
             } else {
-                mWfcPlatformEnabled = QnsUtils.isWfcEnabledByPlatform(mContext, mSlotIndex);
+                mWfcPlatformEnabled = QnsUtils.isWfcEnabledByPlatform(mQnsImsManager);
                 mSettingWfcEnabled = false;
             }
-            mSettingWfcMode = QnsUtils.getWfcMode(mContext, mSlotIndex, false);
+            mSettingWfcMode = QnsUtils.getWfcMode(mQnsImsManager, false);
         }
     }
 
     private boolean isAccessNetworkAllowed(int accessNetwork, int netCapability) {
         switch (netCapability) {
-            case NetworkCapabilities.NET_CAPABILITY_IMS:
-                return mConfigManager.isAccessNetworkAllowed(accessNetwork, netCapability);
             case NetworkCapabilities.NET_CAPABILITY_EIMS:
-                return mConfigManager.isAccessNetworkAllowed(
-                        accessNetwork, NetworkCapabilities.NET_CAPABILITY_IMS);
+            case NetworkCapabilities.NET_CAPABILITY_IMS:
+            case NetworkCapabilities.NET_CAPABILITY_XCAP:
+                return mConfigManager.isAccessNetworkAllowed(accessNetwork, netCapability);
             default:
                 if (accessNetwork == AccessNetworkType.UNKNOWN) {
                     return false;
@@ -1004,10 +1098,11 @@ class AccessNetworkEvaluator {
 
             if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
                     && (mQnsEventDispatcher.isAirplaneModeToggleOn()
-                            || !QnsTelephonyListener.getInstance(mContext, mSlotIndex)
+                            || !mQnsComponents
+                                    .getQnsTelephonyListener(mSlotIndex)
                                     .getLastQnsTelephonyInfo()
                                     .isCellularAvailable())
-                    && mIwlanNetworkStatusTracker.isInternationalRoaming(mContext, mSlotIndex)) {
+                    && mIwlanNetworkStatusTracker.isInternationalRoaming(mSlotIndex)) {
                 boolean isBlockIwlan = mConfigManager.blockIwlanInInternationalRoamWithoutWwan();
                 sb.append(" isBlockIwlanInInternationalRoamWithoutWwan:").append(isBlockIwlan);
                 if (isBlockIwlan) {
@@ -1147,18 +1242,30 @@ class AccessNetworkEvaluator {
             if (DBG) log("ANE is not initialized yet.");
             return;
         }
+        mLastEvaluateSpecificReason = specificReason;
         log("evaluate reason:" + evaluateSpecificReasonToString(specificReason));
-        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS
-                && mDataConnectionStatusTracker.isInactiveState()) {
-            log("QNS only handles HO of EMERGENCY data connection");
-            return;
+        if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
+            if (!mDataConnectionStatusTracker.isActiveState()) {
+                log("QNS only handles HO of EMERGENCY data connection");
+                return;
+            }
         }
 
-        /* Check handover policy */
-        if (needHandoverPolicyCheck()) {
-            if (!moveTransportTypeAllowed()) {
-                log("Handover is not allowed. Skip this evaluation.");
-                return;
+        if (mDataConnectionStatusTracker.isActiveState()) {
+            /* Check handover policy */
+            if (isHandoverPolicyCheckAvailable()) {
+                if (!moveTransportTypeAllowed()) {
+                    log("Handover is not allowed. Skip this evaluation.");
+                    return;
+                }
+            } else {
+                if (specificReason == EVALUATE_SPECIFIC_REASON_IWLAN_DISABLE
+                        && !mCellularAvailable) {
+                    log("Allow evaluation without handover policy check");
+                } else {
+                    log("Handover policy check is not available. Skip this evaluation.");
+                    return;
+                }
             }
         }
 
@@ -1297,7 +1404,7 @@ class AccessNetworkEvaluator {
     }
 
     @VisibleForTesting
-    boolean needHandoverPolicyCheck() {
+    boolean isHandoverPolicyCheckAvailable() {
         if (mDataConnectionStatusTracker.isActiveState()) {
             int srcTransportType = mDataConnectionStatusTracker.getLastTransportType();
             boolean targetNetworkAvailable =
@@ -1305,11 +1412,11 @@ class AccessNetworkEvaluator {
                             ? mCellularAvailable
                             : mIwlanAvailable;
             if (srcTransportType == getLastQualifiedTransportType() && targetNetworkAvailable) {
-                log("Need to check handover policy for this evaluation.");
+                log(" handover policy check is available for this evaluation.");
                 return true;
             }
         }
-        log("No need to check handover policy for this evaluation.");
+        log("handover policy check is not available for this evaluation.");
         return false;
     }
 
@@ -1329,7 +1436,7 @@ class AccessNetworkEvaluator {
             return true;
         } else {
             if (mNetCapability == NetworkCapabilities.NET_CAPABILITY_IMS
-                    && mCallType == QnsConstants.CALL_TYPE_IDLE) {
+                    && mCallStatusTracker.isCallIdle(NetworkCapabilities.NET_CAPABILITY_IMS)) {
                 // Telephony will make new connection with preferred AccessNetwork
                 log("handover is not allowed. but need to move to target Transport.");
                 return true;
@@ -1746,7 +1853,8 @@ class AccessNetworkEvaluator {
         if (mAnspPolicyMap == null || bForceUpdate) {
             log("Building list of AccessNetworkSelectionPolicy.");
             mAnspPolicyMap =
-                    AccessNetworkSelectionPolicyBuilder.build(mContext, mSlotIndex, mNetCapability);
+                    AccessNetworkSelectionPolicyBuilder.build(mConfigManager, mNetCapability);
+
             if (DBG) {
                 mAnspPolicyMap
                         .values()
@@ -1804,6 +1912,26 @@ class AccessNetworkEvaluator {
                 && mCallType == QnsConstants.CALL_TYPE_EMERGENCY) {
             callType = QnsConstants.CALL_TYPE_VOICE;
         }
+        int sipDialogPolicy = mConfigManager.getSipDialogSessionPolicy();
+        if (callType == QnsConstants.CALL_TYPE_IDLE && mSipDialogSessionState) {
+            if (sipDialogPolicy > QnsConstants.SIP_DIALOG_SESSION_POLICY_NONE) {
+                log("apply sipDialogPolicy:"
+                        + QnsConstants.qnsSipDialogSessionPolicyToString(sipDialogPolicy));
+            }
+            switch (sipDialogPolicy) {
+                case QnsConstants.SIP_DIALOG_SESSION_POLICY_FOLLOW_VOICE_CALL:
+                    callType = QnsConstants.CALL_TYPE_VOICE;
+                    break;
+                case QnsConstants.SIP_DIALOG_SESSION_POLICY_FOLLOW_VIDEO_CALL:
+                    callType = QnsConstants.CALL_TYPE_VIDEO;
+                    break;
+                case QnsConstants.SIP_DIALOG_SESSION_POLICY_NONE:
+                    // fall-through
+                default:
+                    // do-nothing
+                    break;
+            }
+        }
 
         if (mConfigManager.hasThresholdGapWithGuardTimer()) {
             @QnsConstants.QnsGuarding int guarding = QnsConstants.GUARDING_NONE;
@@ -1829,6 +1957,12 @@ class AccessNetworkEvaluator {
             return "EVALUATE_SPECIFIC_REASON_NONE";
         } else if (specificReason == EVALUATE_SPECIFIC_REASON_IWLAN_DISABLE) {
             return "EVALUATE_SPECIFIC_REASON_IWLAN_DISABLE";
+        } else if (specificReason == EVALUATE_SPECIFIC_REASON_DATA_DISCONNECTED) {
+            return "EVALUATE_SPECIFIC_REASON_DATA_DISCONNECTED";
+        } else if (specificReason == EVALUATE_SPECIFIC_REASON_DATA_FAILED) {
+            return "EVALUATE_SPECIFIC_REASON_DATA_FAILED";
+        } else if (specificReason == EVALUATE_SPECIFIC_REASON_DATA_CONNECTED) {
+            return "EVALUATE_SPECIFIC_REASON_DATA_CONNECTED";
         }
         return "UNKNOWN";
     }
@@ -1865,15 +1999,9 @@ class AccessNetworkEvaluator {
                 case EVENT_SET_CALL_TYPE:
                     onSetCallType((int) ar.mResult);
                     break;
-                case EVENT_EMERGENCY_PREFERRED_TRANSPORT_TYPE_CHANGED:
-                    onEmergencyPreferredTransportTypeChanged((int) ar.mResult);
-                    break;
                 case EVENT_DATA_CONNECTION_STATE_CHANGED:
                     onDataConnectionStateChanged(
                             (DataConnectionStatusTracker.DataConnectionChangedInfo) ar.mResult);
-                    break;
-                case EVENT_WFC_ACTIVATION_WITH_IWLAN_CONNECTION_REQUIRED:
-                    onTryWfcConnectionStateChanged((boolean) ar.mResult);
                     break;
                 case EVENT_PROVISIONING_INFO_CHANGED:
                     onProvisioningInfoChanged(
@@ -1881,6 +2009,12 @@ class AccessNetworkEvaluator {
                     break;
                 case EVENT_IMS_REGISTRATION_STATE_CHANGED:
                     onImsRegStateChanged((QnsImsManager.ImsRegistrationState) ar.mResult);
+                    break;
+                case EVENT_SIP_DIALOG_SESSION_STATE_CHANGED:
+                    onSipDialogSessionStateChanged((boolean) ar.mResult);
+                    break;
+                case EVENT_IMS_CALL_DISCONNECT_CAUSE_CHANGED:
+                    onImsCallDisconnectCauseChanged((ImsReasonInfo) ar.mResult);
                     break;
                 case QnsEventDispatcher.QNS_EVENT_WFC_ENABLED:
                     onWfcEnabledChanged(true, false);
@@ -1923,6 +2057,12 @@ class AccessNetworkEvaluator {
                     break;
                 case EVENT_WIFI_RTT_STATUS_CHANGED:
                     onRttStatusChanged((boolean) ar.mResult);
+                    break;
+                case QnsEventDispatcher.QNS_EVENT_TRY_WFC_ACTIVATION:
+                    onTryWfcConnectionStateChanged(true);
+                    break;
+                case QnsEventDispatcher.QNS_EVENT_CANCEL_TRY_WFC_ACTIVATION:
+                    onTryWfcConnectionStateChanged(false);
                     break;
                 default:
                     log("never reach here msg=" + message.what);
@@ -2012,6 +2152,59 @@ class AccessNetworkEvaluator {
         pw.println(prefix + "mLastProvisioningInfo=" + mLastProvisioningInfo);
         pw.println(prefix + "mAccessNetworkSelectionPolicies=" + mAccessNetworkSelectionPolicies);
         pw.println(prefix + "mAnspPolicyMap=" + mAnspPolicyMap);
+        pw.println(prefix + "mCachedTransportTypeForEmergencyInitialConnect"
+                + mCachedTransportTypeForEmergencyInitialConnect);
         mRestrictManager.dump(pw, prefix + "  ");
     }
+
+    @VisibleForTesting
+    boolean getSipDialogSessionState() {
+        return mSipDialogSessionState;
+    }
+
+    private void sendMetricsForQualifiedNetworks(QualifiedNetworksInfo info) {
+        if (!mCellularAvailable
+                || !mIwlanAvailable
+                || mCellularAccessNetworkType == AccessNetworkType.UNKNOWN
+                || mLastEvaluateSpecificReason == EVALUATE_SPECIFIC_REASON_DATA_DISCONNECTED) {
+            // b/268557926, decided to cut off if WWAN and WLAN are not in contention.
+            return;
+        }
+        mQnsMetrics.reportAtomForQualifiedNetworks(
+                info,
+                mSlotIndex,
+                mDataConnectionStatusTracker.getLastTransportType(),
+                mCoverage,
+                mSettingWfcEnabled,
+                mSettingWfcRoamingEnabled,
+                mSettingWfcMode,
+                mSettingWfcRoamingMode,
+                mCellularAccessNetworkType,
+                mIwlanAvailable,
+                mIsCrossWfc,
+                mRestrictManager,
+                mCellularQualityMonitor,
+                mWifiQualityMonitor,
+                mCallType);
+    }
+
+    private void sendMetricsForCallTypeChanged(int oldCallType, int newCallType) {
+        int transportTypeOfCall = mDataConnectionStatusTracker.getLastTransportType();
+        mQnsMetrics.reportAtomForCallTypeChanged(mNetCapability, mSlotIndex,
+                oldCallType, newCallType, mRestrictManager, transportTypeOfCall);
+    }
+
+    private void sendMetricsForDataConnectionChanged(
+            DataConnectionStatusTracker.DataConnectionChangedInfo info) {
+        mQnsMetrics.reportAtomForDataConnectionChanged(
+                mNetCapability, mSlotIndex, info, mConfigManager.getCarrierId());
+    }
+
+    private void sendMetricsForImsCallDropStats() {
+        int transportTypeOfCall = mDataConnectionStatusTracker.getLastTransportType();
+        mQnsMetrics.reportAtomForImsCallDropStats(mNetCapability, mSlotIndex, mRestrictManager,
+                mCellularQualityMonitor, mWifiQualityMonitor, transportTypeOfCall,
+                mCellularAccessNetworkType);
+    }
+
 }

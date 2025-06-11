@@ -16,6 +16,8 @@
 
 package com.android.telephony.qns;
 
+import static android.telephony.CellInfo.UNAVAILABLE;
+
 import static com.android.telephony.qns.QualityMonitor.EVENT_CELLULAR_QNS_TELEPHONY_INFO_CHANGED;
 
 import static org.junit.Assert.assertEquals;
@@ -29,7 +31,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.net.NetworkCapabilities;
-import android.os.HandlerThread;
 import android.os.Message;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CellSignalStrengthCdma;
@@ -93,27 +94,15 @@ public final class CellularQualityMonitorTest extends QnsTest {
 
     Executor mExecutor = Runnable::run;
 
-    HandlerThread mHandlerThread =
-            new HandlerThread("") {
-                @Override
-                protected void onLooperPrepared() {
-                    super.onLooperPrepared();
-                    mCellularQualityMonitor =
-                            (CellularQualityMonitor)
-                                    QualityMonitor.getInstance(
-                                            sMockContext,
-                                            AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                                            mSlotIndex);
-                    setReady(true);
-                }
-            };
-
     @Before
     public void setUp() throws Exception {
         MockitoAnnotations.initMocks(this);
         super.setUp();
-        mHandlerThread.start();
-        waitUntilReady();
+        mCellularQualityMonitor =
+                new CellularQualityMonitor(sMockContext,
+                        mMockQnsConfigManager,
+                        mMockQnsTelephonyListener,
+                        mSlotIndex);
         mLatch = new CountDownLatch(1);
         mThresholdListener = new ThresholdListener(mExecutor);
 
@@ -162,7 +151,7 @@ public final class CellularQualityMonitorTest extends QnsTest {
                         new CellSignalStrengthWcdma(-94, 4, -102, -5),
                         new CellSignalStrengthTdscdma(-95, 2, -103), // not using Tdscdma
                         new CellSignalStrengthLte(-85, -91, -6, -10, 1, 12, 1),
-                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4));
+                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4, 1));
         when(mMockTelephonyManager.getSignalStrength()).thenReturn(ss);
         int quality =
                 mCellularQualityMonitor.getCurrentQuality(
@@ -446,40 +435,40 @@ public final class CellularQualityMonitorTest extends QnsTest {
 
     @Test
     public void testSameApnDiffThresholdsDiffMeasurementType() {
-        int[] thresholds_rsrp = new int[] {-110, -100};
-        int[] thresholds_rssnr = new int[] {-11, -10};
-        int[] thresholds_rsrq = new int[] {-20};
+        int[] thresholdsRsrp = new int[] {-110, -100};
+        int[] thresholdsRssnr = new int[] {-11, -10};
+        int[] thresholdsRsrq = new int[] {-20};
         int apn1 = NetworkCapabilities.NET_CAPABILITY_IMS;
         Threshold[] t =
                 new Threshold[] {
                     new Threshold(
                             AccessNetworkConstants.AccessNetworkType.EUTRAN,
                             SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRP,
-                            thresholds_rsrp[0],
+                            thresholdsRsrp[0],
                             QnsConstants.THRESHOLD_EQUAL_OR_LARGER,
                             QnsConstants.DEFAULT_WIFI_BACKHAUL_TIMER),
                     new Threshold(
                             AccessNetworkConstants.AccessNetworkType.EUTRAN,
                             SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRP,
-                            thresholds_rsrp[1],
+                            thresholdsRsrp[1],
                             QnsConstants.THRESHOLD_EQUAL_OR_LARGER,
                             QnsConstants.DEFAULT_WIFI_BACKHAUL_TIMER),
                     new Threshold(
                             AccessNetworkConstants.AccessNetworkType.EUTRAN,
                             SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSNR,
-                            thresholds_rssnr[0],
+                            thresholdsRssnr[0],
                             QnsConstants.THRESHOLD_EQUAL_OR_LARGER,
                             QnsConstants.DEFAULT_WIFI_BACKHAUL_TIMER),
                     new Threshold(
                             AccessNetworkConstants.AccessNetworkType.EUTRAN,
                             SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSNR,
-                            thresholds_rssnr[1],
+                            thresholdsRssnr[1],
                             QnsConstants.THRESHOLD_EQUAL_OR_LARGER,
                             QnsConstants.DEFAULT_WIFI_BACKHAUL_TIMER),
                     new Threshold(
                             AccessNetworkConstants.AccessNetworkType.EUTRAN,
                             SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRQ,
-                            thresholds_rsrq[0],
+                            thresholdsRsrq[0],
                             QnsConstants.THRESHOLD_EQUAL_OR_LARGER,
                             QnsConstants.DEFAULT_WIFI_BACKHAUL_TIMER)
                 };
@@ -489,13 +478,13 @@ public final class CellularQualityMonitorTest extends QnsTest {
         for (SignalThresholdInfo stInfo : stInfoList) {
             if (stInfo.getSignalMeasurementType()
                     == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSNR) {
-                Assert.assertArrayEquals(thresholds_rssnr, stInfo.getThresholds());
+                Assert.assertArrayEquals(thresholdsRssnr, stInfo.getThresholds());
             } else if (stInfo.getSignalMeasurementType()
                     == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRP) {
-                Assert.assertArrayEquals(thresholds_rsrp, stInfo.getThresholds());
+                Assert.assertArrayEquals(thresholdsRsrp, stInfo.getThresholds());
             } else if (stInfo.getSignalMeasurementType()
                     == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRQ) {
-                Assert.assertArrayEquals(thresholds_rsrq, stInfo.getThresholds());
+                Assert.assertArrayEquals(thresholdsRsrq, stInfo.getThresholds());
             } else {
                 Assert.fail();
             }
@@ -558,7 +547,7 @@ public final class CellularQualityMonitorTest extends QnsTest {
                         new CellSignalStrengthWcdma(-94, 4, -102, -5),
                         new CellSignalStrengthTdscdma(-95, 2, -103), // not using Tdscdma
                         new CellSignalStrengthLte(-85, -91, -6, -10, 1, 12, 1),
-                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4));
+                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4, 1));
 
         mLatch = new CountDownLatch(1);
         mOutputThs = null;
@@ -649,7 +638,7 @@ public final class CellularQualityMonitorTest extends QnsTest {
                         new CellSignalStrengthWcdma(-94, 4, -102, -5),
                         new CellSignalStrengthTdscdma(-95, 2, -103), // not using Tdscdma
                         new CellSignalStrengthLte(-85, -91, -6, -10, 1, 12, 1),
-                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4));
+                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4, 1));
 
         mLatch = new CountDownLatch(1);
         mOutputThs = null;
@@ -734,13 +723,166 @@ public final class CellularQualityMonitorTest extends QnsTest {
                 .clearSignalStrengthUpdateRequest(isA(SignalStrengthUpdateRequest.class));
     }
 
+    @Test
+    public void testNrThresholdsValidity() throws InterruptedException {
+        mTh1 =
+                new Threshold[] {
+                    new Threshold(
+                            AccessNetworkConstants.AccessNetworkType.NGRAN,
+                            SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRP,
+                            -117,
+                            QnsConstants.THRESHOLD_EQUAL_OR_LARGER,
+                            QnsConstants.DEFAULT_WIFI_BACKHAUL_TIMER)
+                };
+        mCellularQualityMonitor.registerThresholdChange(
+                mThresholdListener, mApnType1, mTh1, mSlotIndex);
+        ArgumentCaptor<TelephonyCallback> capture =
+                ArgumentCaptor.forClass(TelephonyCallback.class);
+        verify(mMockTelephonyManager)
+                .registerTelephonyCallback(isA(Executor.class), capture.capture());
+        TelephonyCallback.SignalStrengthsListener callback =
+                (TelephonyCallback.SignalStrengthsListener) capture.getValue();
+        assertNotNull(callback);
+
+        ArrayList<Byte> NrCqiReport = new ArrayList<>(Arrays.asList((byte) 3, (byte) 2, (byte) 1));
+
+        // Valid thresholds - All NR signal params are valid.
+        SignalStrength ss =
+                new SignalStrength(
+                        new CellSignalStrengthCdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthGsm(UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthWcdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthTdscdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE), // not using Tdscdma
+                        new CellSignalStrengthLte(
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE),
+                        new CellSignalStrengthNr(-91, -6, 3, 1, NrCqiReport, -80, -7, 4, 1));
+
+        mLatch = new CountDownLatch(1);
+        mOutputThs = null;
+        callback.onSignalStrengthsChanged(ss);
+        // signal strength is valid, so CQM should notify SignalStrength.
+        assertTrue(mLatch.await(200, TimeUnit.MILLISECONDS));
+
+        // Valid thresholds - Only SSRSRP, SSRSRQ and SSSINR for NR are valid.
+        ss =
+                new SignalStrength(
+                        new CellSignalStrengthCdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthGsm(UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthWcdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthTdscdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE), // not using Tdscdma
+                        new CellSignalStrengthLte(
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE),
+                        new CellSignalStrengthNr(
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                NrCqiReport,
+                                -80,
+                                -7,
+                                4,
+                                1));
+
+        mLatch = new CountDownLatch(1);
+        mOutputThs = null;
+        callback.onSignalStrengthsChanged(ss);
+        // signal strength is valid, so CQM should notify SignalStrength.
+        assertTrue(mLatch.await(200, TimeUnit.MILLISECONDS));
+
+        // Invalid thresholds - All NR signal params UNAVAILABLE
+        ss =
+                new SignalStrength(
+                        new CellSignalStrengthCdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthGsm(UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthWcdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthTdscdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE), // not using Tdscdma
+                        new CellSignalStrengthLte(
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE),
+                        new CellSignalStrengthNr(
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                NrCqiReport,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                1));
+
+        mLatch = new CountDownLatch(1);
+        mOutputThs = null;
+        callback.onSignalStrengthsChanged(ss);
+        // signal strength is not valid, so CQM should not notify SignalStrength.
+        assertFalse(mLatch.await(200, TimeUnit.MILLISECONDS));
+
+        // Invalid thresholds - Only CSI signal params are valid. SSRSRP, SSRSRQ and SSSINR for NR
+        // are invalid.
+        ss =
+                new SignalStrength(
+                        new CellSignalStrengthCdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthGsm(UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthWcdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, UNAVAILABLE),
+                        new CellSignalStrengthTdscdma(
+                                UNAVAILABLE, UNAVAILABLE, UNAVAILABLE), // not using Tdscdma
+                        new CellSignalStrengthLte(
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE),
+                        new CellSignalStrengthNr(
+                                -91,
+                                -6,
+                                3,
+                                1,
+                                NrCqiReport,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                UNAVAILABLE,
+                                1));
+
+        mLatch = new CountDownLatch(1);
+        mOutputThs = null;
+        callback.onSignalStrengthsChanged(ss);
+        // signal strength is not valid, so CQM should not notify SignalStrength.
+        assertFalse(mLatch.await(200, TimeUnit.MILLISECONDS));
+    }
+
     @After
     public void tearDown() {
-        if (mHandlerThread != null) {
-            mHandlerThread.quit();
-        }
         if (mCellularQualityMonitor != null) {
-            mCellularQualityMonitor.dispose();
+            mCellularQualityMonitor.close();
         }
     }
 }

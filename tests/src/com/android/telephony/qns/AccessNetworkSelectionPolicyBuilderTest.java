@@ -39,7 +39,6 @@ import android.telephony.Rlog;
 import com.android.telephony.qns.AccessNetworkSelectionPolicy.PreCondition;
 import com.android.telephony.qns.QnsCarrierConfigManager.QnsConfigArray;
 
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -49,11 +48,11 @@ import org.mockito.MockitoAnnotations;
 import org.mockito.stubbing.Answer;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @RunWith(JUnit4.class)
-public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
+public class AccessNetworkSelectionPolicyBuilderTest {
 
     @Mock private QnsCarrierConfigManager mConfig;
 
@@ -73,10 +72,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
     static final int GERAN = AccessNetworkType.GERAN;
     static final int IWLAN = AccessNetworkType.IWLAN;
 
-    private HashMap<String, QnsConfigArray> mTestConfigsMap =
-            new HashMap<String, QnsConfigArray>() {
-                {
-                    put(
+    private final Map<String, QnsConfigArray> mTestConfigsMap = Map.ofEntries(
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRP
@@ -84,8 +81,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-100, -115, -120));
-                    put(
+                            new QnsConfigArray(-100, -115, -120)),
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRQ
@@ -93,8 +90,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-10, -15, -20));
-                    put(
+                            new QnsConfigArray(-10, -15, -20)),
+            Map.entry(
                             AccessNetworkType.IWLAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSSI
@@ -102,8 +99,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-75, -85));
-                    put(
+                            new QnsConfigArray(-75, -85)),
+            Map.entry(
                             AccessNetworkType.NGRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_SSRSRP
@@ -111,8 +108,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-102, -117, -122));
-                    put(
+                            new QnsConfigArray(-102, -117, -122)),
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRP
@@ -120,8 +117,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-95, -110, -115));
-                    put(
+                            new QnsConfigArray(-95, -110, -115)),
+            Map.entry(
                             AccessNetworkType.IWLAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSSI
@@ -129,8 +126,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-76, -86));
-                    put(
+                            new QnsConfigArray(-76, -86)),
+            Map.entry(
                             AccessNetworkType.NGRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_SSRSRP
@@ -138,8 +135,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.WIFI_PREF,
-                            new QnsConfigArray(-92, -102, -112));
-                    put(
+                            new QnsConfigArray(-92, -102, -112)),
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRP
@@ -147,8 +144,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-103, -118, -123));
-                    put(
+                            new QnsConfigArray(-103, -118, -123)),
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRQ
@@ -156,8 +153,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-12, -16, -18));
-                    put(
+                            new QnsConfigArray(-12, -16, -18)),
+            Map.entry(
                             AccessNetworkType.IWLAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSSI
@@ -165,8 +162,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-60, -75));
-                    put(
+                            new QnsConfigArray(-60, -75)),
+            Map.entry(
                             AccessNetworkType.NGRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_SSRSRP
@@ -174,8 +171,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_IDLE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-100, -110, -120));
-                    put(
+                            new QnsConfigArray(-100, -110, -120)),
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRP
@@ -183,8 +180,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-101, -116, -121));
-                    put(
+                            new QnsConfigArray(-101, -116, -121)),
+            Map.entry(
                             AccessNetworkType.EUTRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSRQ
@@ -192,8 +189,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-11, -16, -20));
-                    put(
+                            new QnsConfigArray(-11, -16, -20)),
+            Map.entry(
                             AccessNetworkType.IWLAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_RSSI
@@ -201,8 +198,8 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-70, -80));
-                    put(
+                            new QnsConfigArray(-70, -80)),
+            Map.entry(
                             AccessNetworkType.NGRAN
                                     + "-"
                                     + SIGNAL_MEASUREMENT_TYPE_SSRSRP
@@ -210,14 +207,12 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
                                     + QnsConstants.CALL_TYPE_VOICE
                                     + "-"
                                     + QnsConstants.CELL_PREF,
-                            new QnsConfigArray(-90, -100, -110));
-                }
-            };
+                            new QnsConfigArray(-90, -100, -110))
+    );
 
     @Before
-    public void setUp() throws Exception {
+    public void setUp() {
         MockitoAnnotations.initMocks(this);
-        super.setUp();
         mBuilder =
                 new AccessNetworkSelectionPolicyBuilder(
                         mConfig, NetworkCapabilities.NET_CAPABILITY_IMS);
@@ -226,26 +221,22 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
 
     private void stubConfigManager() {
         when(mConfig.getThresholdByPref(anyInt(), anyInt(), anyInt(), anyInt()))
-                .thenAnswer(
-                        (Answer<QnsConfigArray>)
-                    invocation -> {
+                .thenAnswer((Answer<QnsConfigArray>) invocation -> {
                         Object[] args = invocation.getArguments();
                         return mTestConfigsMap.get(
-                                args[0] + "-" + args[2] + "-" + args[1] + "-" + args[3]);
+                                args[0] + "-" + args[2] + "-" + args[1] + "-"
+                                        + args[3]);
                     });
         // stub threshold gap of 5 dBm
         when(mConfig.getThresholdGapWithGuardTimer(anyInt(), anyInt())).thenReturn(5);
     }
 
-    @After
-    public void tearDown() throws Exception {}
-
     protected static void slog(String log) {
         Rlog.d(AccessNetworkSelectionPolicyBuilderTest.class.getSimpleName(), log);
     }
 
-    protected String[] getPolicy(int direction, int calltype, int preference, int coverage) {
-        PreCondition condition = new PreCondition(calltype, preference, coverage);
+    protected String[] getPolicy(int direction, int callType, int preference, int coverage) {
+        PreCondition condition = new PreCondition(callType, preference, coverage);
         return mBuilder.getPolicy(direction, condition);
     }
 
@@ -261,32 +252,32 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
         List<Integer> callTypeList = List.of(IDLE, VOICE, VIDEO);
         List<Integer> coverageList = List.of(HOME, ROAM);
 
-        for (int calltype : callTypeList) {
+        for (int callType : callTypeList) {
             for (int coverage : coverageList) {
-                conditions = getPolicy(ROVE_IN, calltype, WIFI_PREF, coverage);
+                conditions = getPolicy(ROVE_IN, callType, WIFI_PREF, coverage);
                 assertTrue(conditions.length == 1 && "Condition:WIFI_GOOD".equals(conditions[0]));
             }
         }
 
-        for (int calltype : callTypeList) {
+        for (int callType : callTypeList) {
             for (int coverage : coverageList) {
-                conditions = getPolicy(ROVE_OUT, calltype, WIFI_PREF, coverage);
+                conditions = getPolicy(ROVE_OUT, callType, WIFI_PREF, coverage);
                 assertEquals(1, conditions.length);
                 assertEquals("Condition:WIFI_BAD", conditions[0]);
             }
         }
 
-        for (int calltype : callTypeList) {
+        for (int callType : callTypeList) {
             for (int coverage : coverageList) {
-                conditions = getPolicy(ROVE_IN, calltype, CELL_PREF, coverage);
+                conditions = getPolicy(ROVE_IN, callType, CELL_PREF, coverage);
                 assertEquals(1, conditions.length);
                 assertEquals("Condition:WIFI_GOOD,CELLULAR_BAD", conditions[0]);
             }
         }
 
-        for (int calltype : callTypeList) {
+        for (int callType : callTypeList) {
             for (int coverage : coverageList) {
-                conditions = getPolicy(ROVE_OUT, calltype, CELL_PREF, coverage);
+                conditions = getPolicy(ROVE_OUT, callType, CELL_PREF, coverage);
                 assertEquals(2, conditions.length);
                 assertEquals("Condition:CELLULAR_GOOD", conditions[0]);
                 assertEquals("Condition:WIFI_BAD,CELLULAR_TOLERABLE", conditions[1]);
@@ -352,9 +343,9 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
         List<Integer> callTypeList = List.of(IDLE, VOICE, VIDEO);
         List<Integer> coverageList = List.of(HOME, ROAM);
 
-        for (int calltype : callTypeList) {
+        for (int callType : callTypeList) {
             for (int coverage : coverageList) {
-                conditions = getPolicy(ROVE_OUT, calltype, CELL_PREF, coverage);
+                conditions = getPolicy(ROVE_OUT, callType, CELL_PREF, coverage);
                 assertEquals(2, conditions.length);
                 assertEquals("Condition:WIFI_BAD", conditions[0]);
                 assertEquals("Condition:CELLULAR_GOOD", conditions[1]);
@@ -373,9 +364,9 @@ public class AccessNetworkSelectionPolicyBuilderTest extends QnsTest {
         List<Integer> callTypeList = List.of(IDLE, VOICE, VIDEO);
         List<Integer> coverageList = List.of(HOME, ROAM);
 
-        for (int calltype : callTypeList) {
+        for (int callType : callTypeList) {
             for (int coverage : coverageList) {
-                conditions = getPolicy(ROVE_IN, calltype, WIFI_PREF, coverage);
+                conditions = getPolicy(ROVE_IN, callType, WIFI_PREF, coverage);
                 assertEquals(2, conditions.length);
                 assertEquals("Condition:WIFI_GOOD", conditions[0]);
                 assertEquals("Condition:CELLULAR_BAD", conditions[1]);

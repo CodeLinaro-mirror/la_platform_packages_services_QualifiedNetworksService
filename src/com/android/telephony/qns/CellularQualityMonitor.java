@@ -27,7 +27,6 @@ import android.os.Looper;
 import android.os.Message;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.CellSignalStrength;
-import android.telephony.CellSignalStrengthCdma;
 import android.telephony.CellSignalStrengthGsm;
 import android.telephony.CellSignalStrengthLte;
 import android.telephony.CellSignalStrengthNr;
@@ -35,7 +34,6 @@ import android.telephony.CellSignalStrengthWcdma;
 import android.telephony.SignalStrength;
 import android.telephony.SignalStrengthUpdateRequest;
 import android.telephony.SignalThresholdInfo;
-import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import android.util.Log;
@@ -64,11 +62,10 @@ class CellularQualityMonitor extends QualityMonitor {
             SignalThresholdInfo.MAXIMUM_NUMBER_OF_THRESHOLDS_ALLOWED;
     private final String mTag;
     private TelephonyManager mTelephonyManager;
+    private QnsCarrierConfigManager mConfigManager;
     private int mSubId;
     private final int mSlotIndex;
     private boolean mIsQnsListenerRegistered;
-    private static final SparseArray<CellularQualityMonitor> sCellularQualityMonitors =
-            new SparseArray<>();
     private final List<SignalThresholdInfo> mSignalThresholdInfoList;
     private final HandlerThread mHandlerThread;
 
@@ -86,12 +83,23 @@ class CellularQualityMonitor extends QualityMonitor {
     private final CellularSignalStrengthListener mSignalStrengthListener;
     private final QnsTelephonyListener mQnsTelephonyListener;
     @VisibleForTesting final Handler mHandler;
-
-    private CellularQualityMonitor(Context context, int slotIndex) {
+    /**
+     * Constructor to instantiate CellularQualityMonitor
+     *
+     * @param context application context
+     * @param listener QnsTelephonyListener instance
+     * @param slotIndex slot index
+     */
+    CellularQualityMonitor(Context context,
+            QnsCarrierConfigManager configMgr,
+            QnsTelephonyListener listener,
+            int slotIndex) {
         super(QualityMonitor.class.getSimpleName() + "-C-" + slotIndex);
-        mTag = CellularQualityMonitor.class.getSimpleName() + "-" + slotIndex;
         mContext = context;
         mSlotIndex = slotIndex;
+        mQnsTelephonyListener = listener;
+
+        mTag = CellularQualityMonitor.class.getSimpleName() + "-" + mSlotIndex;
         mSubId = QnsUtils.getSubId(mContext, mSlotIndex);
         mIsQnsListenerRegistered = false;
         mSignalThresholdInfoList = new ArrayList<>();
@@ -99,7 +107,6 @@ class CellularQualityMonitor extends QualityMonitor {
         mHandlerThread.start();
         mHandler = new CellularEventsHandler(mHandlerThread.getLooper());
         mTelephonyManager = mContext.getSystemService(TelephonyManager.class);
-        mQnsTelephonyListener = QnsTelephonyListener.getInstance(context, slotIndex);
         mQnsTelephonyListener.registerSubscriptionIdListener(
                 mHandler, EVENT_SUBSCRIPTION_ID_CHANGED, null);
         if (mTelephonyManager != null) {
@@ -107,6 +114,7 @@ class CellularQualityMonitor extends QualityMonitor {
         } else {
             Log.e(mTag, "Failed to get Telephony Service");
         }
+        mConfigManager = configMgr;
         mSignalStrengthListener = new CellularSignalStrengthListener(mContext.getMainExecutor());
         mSignalStrengthListener.setSignalStrengthListener(this::onSignalStrengthsChanged);
     }
@@ -115,25 +123,6 @@ class CellularQualityMonitor extends QualityMonitor {
     private interface OnSignalStrengthListener {
         /** Notify the cellular signal strength changed. */
         void onSignalStrengthsChanged(SignalStrength signalStrength);
-    }
-
-    static QualityMonitor getInstance(Context context, int slotIndex) {
-        CellularQualityMonitor cellularQualityMonitor = sCellularQualityMonitors.get(slotIndex);
-        if (cellularQualityMonitor != null) {
-            return cellularQualityMonitor;
-        }
-        cellularQualityMonitor = new CellularQualityMonitor(context, slotIndex);
-        sCellularQualityMonitors.put(slotIndex, cellularQualityMonitor);
-        return cellularQualityMonitor;
-    }
-
-    private int getSubId() {
-        int[] subId = SubscriptionManager.getSubId(mSlotIndex);
-        if (subId != null && subId.length > 0) {
-            return subId[0];
-        } else {
-            return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-        }
     }
 
     /** {@link TelephonyCallback} to listen to Cellular Service State Changed. */
@@ -178,69 +167,13 @@ class CellularQualityMonitor extends QualityMonitor {
     private void onSignalStrengthsChanged(SignalStrength signalStrength) {
         List<CellSignalStrength> ss = signalStrength.getCellSignalStrengths();
         if (!ss.isEmpty()) {
-            int accessNetwork;
             for (CellSignalStrength cs : ss) {
-                accessNetwork = getAccessNetworkForSignalStrength(cs);
-                if (accessNetwork != AccessNetworkType.UNKNOWN) {
-                    checkAndNotifySignalStrength(cs, accessNetwork);
-                }
+                checkAndNotifySignalStrength(cs);
             }
         }
     }
 
-    private int getAccessNetworkForSignalStrength(CellSignalStrength cs) {
-        int accessNetwork = AccessNetworkType.UNKNOWN;
-        if (cs instanceof CellSignalStrengthNr) {
-            CellSignalStrengthNr ss = (CellSignalStrengthNr) cs;
-            if (ss.getCsiRsrp() != UNAVAILABLE
-                    && ss.getCsiRsrq() != UNAVAILABLE
-                    && ss.getCsiSinr() != UNAVAILABLE
-                    && ss.getSsRsrp() != UNAVAILABLE
-                    && ss.getSsRsrq() != UNAVAILABLE
-                    && ss.getSsSinr() != UNAVAILABLE
-                    && ss.getCsiCqiTableIndex() != UNAVAILABLE) {
-                accessNetwork = AccessNetworkType.NGRAN;
-            }
-        } else if (cs instanceof CellSignalStrengthLte) {
-            CellSignalStrengthLte ss = (CellSignalStrengthLte) cs;
-            if (ss.getRssi() != UNAVAILABLE
-                    && ss.getRsrp() != UNAVAILABLE
-                    && ss.getRsrq() != UNAVAILABLE
-                    && ss.getRssnr() != UNAVAILABLE
-                    && ss.getCqiTableIndex() != UNAVAILABLE
-                    && ss.getCqi() != UNAVAILABLE
-                    && ss.getTimingAdvance() != UNAVAILABLE) {
-                accessNetwork = AccessNetworkType.EUTRAN;
-            }
-        } else if (cs instanceof CellSignalStrengthWcdma) {
-            CellSignalStrengthWcdma ss = (CellSignalStrengthWcdma) cs;
-            if (ss.getDbm() != UNAVAILABLE && ss.getEcNo() != UNAVAILABLE) {
-                accessNetwork = AccessNetworkType.UTRAN;
-            }
-        } else if (cs instanceof CellSignalStrengthCdma) {
-            CellSignalStrengthCdma ss = (CellSignalStrengthCdma) cs;
-            if (ss.getCdmaDbm() != UNAVAILABLE
-                    && ss.getCdmaEcio() != UNAVAILABLE
-                    && ss.getEvdoDbm() != UNAVAILABLE
-                    && ss.getEvdoEcio() != UNAVAILABLE
-                    && ss.getEvdoSnr() != UNAVAILABLE) {
-                accessNetwork = AccessNetworkType.CDMA2000;
-            }
-        } else if (cs instanceof CellSignalStrengthGsm) {
-            CellSignalStrengthGsm ss = (CellSignalStrengthGsm) cs;
-            if (ss.getRssi() != UNAVAILABLE
-                    && ss.getBitErrorRate() != UNAVAILABLE
-                    && ss.getTimingAdvance() != UNAVAILABLE) {
-                accessNetwork = AccessNetworkType.GERAN;
-            }
-        } else {
-            Log.d(mTag, "Unknown signal strength :" + cs);
-        }
-        return accessNetwork;
-    }
-
-    private void checkAndNotifySignalStrength(
-            CellSignalStrength cellSignalStrength, int accessNetwork) {
+    private void checkAndNotifySignalStrength(CellSignalStrength cellSignalStrength) {
         Log.d(mTag, "CellSignalStrength Changed: " + cellSignalStrength);
 
         int signalStrength;
@@ -253,11 +186,10 @@ class CellularQualityMonitor extends QualityMonitor {
             List<Threshold> matchedThresholds = new ArrayList<>();
             Threshold threshold;
             for (Threshold th : entry.getValue()) {
-                if (th.getAccessNetwork() != accessNetwork) continue;
                 signalStrength =
                         getSignalStrength(
                                 th.getAccessNetwork(), th.getMeasurementType(), cellSignalStrength);
-                if (th.isMatching(signalStrength)) {
+                if (signalStrength != UNAVAILABLE && th.isMatching(signalStrength)) {
                     threshold = th.copy();
                     threshold.setThreshold(signalStrength);
                     matchedThresholds.add(threshold);
@@ -346,6 +278,9 @@ class CellularQualityMonitor extends QualityMonitor {
             if (backhaulTime > 0) {
                 builder.setHysteresisMs(backhaulTime);
             }
+            int hysteresisDb = mConfigManager.getWwanHysteresisDbLevel(networkType,
+                    measurementType);
+            builder.setHysteresisDb(hysteresisDb);
             mSignalThresholdInfoList.add(builder.build());
             Log.d(mTag, "Updated SignalThresholdInfo List: " + mSignalThresholdInfoList);
         }
@@ -466,7 +401,7 @@ class CellularQualityMonitor extends QualityMonitor {
     }
 
     private int getSignalStrength(int accessNetwork, int measurementType, CellSignalStrength css) {
-        int signalStrength = SignalStrength.INVALID;
+        int signalStrength = UNAVAILABLE;
         switch (measurementType) {
             case SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSI:
                 if (accessNetwork == AccessNetworkType.GERAN
@@ -629,8 +564,7 @@ class CellularQualityMonitor extends QualityMonitor {
 
     @VisibleForTesting
     @Override
-    void dispose() {
-        super.dispose();
+    public void close() {
         mQnsTelephonyListener.unregisterSubscriptionIdChanged(mHandler);
         clearOldRequests();
         mSignalThresholdInfoList.clear();
@@ -638,7 +572,6 @@ class CellularQualityMonitor extends QualityMonitor {
         if (mHandlerThread != null) {
             mHandlerThread.quit();
         }
-        sCellularQualityMonitors.remove(mSlotIndex);
     }
 
     @Override

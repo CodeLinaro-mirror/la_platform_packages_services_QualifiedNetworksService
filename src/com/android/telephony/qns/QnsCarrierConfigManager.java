@@ -32,6 +32,7 @@ import static android.telephony.TelephonyManager.UNKNOWN_CARRIER_ID;
 
 import static com.android.telephony.qns.QnsConstants.FALLBACK_REASON_INVALID;
 import static com.android.telephony.qns.QnsConstants.MAX_COUNT_INVALID;
+import static com.android.telephony.qns.wfc.WfcCarrierConfigManager.KEY_QNS_VOWIFI_REGISTATION_TIMER_FOR_VOWIFI_ACTIVATION_INT;
 
 import android.annotation.IntDef;
 import android.annotation.NonNull;
@@ -45,13 +46,14 @@ import android.os.PersistableBundle;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.Annotation.NetCapability;
 import android.telephony.CarrierConfigManager;
+import android.telephony.SignalThresholdInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
+import android.telephony.ims.ImsMmTelManager;
 import android.telephony.ims.ProvisioningManager;
 import android.text.TextUtils;
 import android.util.ArraySet;
 import android.util.Log;
-import android.util.SparseArray;
 
 import com.android.internal.annotations.VisibleForTesting;
 
@@ -60,9 +62,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -203,7 +206,6 @@ class QnsCarrierConfigManager {
      * Boolean indicating if to block IWLAN when UE is in no WWAN coverage and the last stored
      * country code is outside the home country.
      * By default this value is {@code false}.
-     *
      */
     static final String KEY_BLOCK_IWLAN_IN_INTERNATIONAL_ROAMING_WITHOUT_WWAN_BOOL =
             "qns.block_iwlan_in_international_roaming_without_wwan_bool";
@@ -378,25 +380,6 @@ class QnsCarrierConfigManager {
     static final String KEY_QNS_MMS_TRANSPORT_TYPE_INT = "qns.mms_transport_type_int";
 
     /**
-     * Specifies the Transport type UE supports with QNS services for XCAP network capability.
-     * {@link QnsConstants}. The values are set as below:
-     *
-     * <ul>
-     *   <li>0: {@link QnsConstants#TRANSPORT_TYPE_ALLOWED_WWAN}
-     *   <li>1: {@link QnsConstants#TRANSPORT_TYPE_ALLOWED_IWLAN}
-     *   <li>2: {@link QnsConstants#TRANSPORT_TYPE_ALLOWED_BOTH}
-     * </ul>
-     *
-     * <p>{@code QnsConstants#TRANSPORT_TYPE_ALLOWED_WWAN}: If set , Transport type UE supports is
-     * cellular for XCAP network capability. {@code QnsConstants#TRANSPORT_TYPE_ALLOWED_IWLAN}: If
-     * this value set , Transport type UE supports is Wifi for XCAP network capability. {@code
-     * QnsConstants#TRANSPORT_TYPE_ALLOWED_BOTH}: If this value set , Transport type UE supports is
-     * both Cellular & Wifi for XCAP network capability. The default value for this key is {@link
-     * QnsConstants#TRANSPORT_TYPE_ALLOWED_WWAN}
-     */
-    static final String KEY_QNS_XCAP_TRANSPORT_TYPE_INT = "qns.xcap_transport_type_int";
-
-    /**
      * Specifies the Transport type UE supports with QNS services for CBS network capability. {@link
      * QnsConstants}. The values are set as below:
      *
@@ -450,7 +433,7 @@ class QnsCarrierConfigManager {
      * <li>0: {@link QnsConstants#COVERAGE_HOME}
      * <li>1: {@link QnsConstants#COVERAGE_ROAM}
      * <li>2: {@link QnsConstants#COVERAGE_BOTH} The default value for this key is {@link
-     *     QnsConstants#COVERAGE_BOTH}
+     * QnsConstants#COVERAGE_BOTH}
      */
     static final String KEY_QNS_IMS_NETWORK_ENABLE_HO_HYSTERESIS_TIMER_INT =
             "qns.ims_network_enable_hysteresis_timer_int";
@@ -486,37 +469,29 @@ class QnsCarrierConfigManager {
     /**
      * This item is the minimum handover guarding timer value when there is no guarding time for
      * handover.
+     * Note:
+     * If this value is set to less than or equal to 0, minimum guarding action is disabled.
+     * if this value is set to greater than or equal to
+     * {@code QnsConstants#CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT},
+     * {@code QnsConstants#CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT} value is set.
+     * If no value set at asset or paris , QnsConstants#CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER
+     * value at code is set.
      *
      * <p>{@code QnsConstants#CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER} : default value of timer.
-     * {@code QnsConstants#CONFIg_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT} : maximum allowable
+     * {@code QnsConstants#CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT} : maximum allowable
      * value.
      */
     static final String KEY_MINIMUM_HANDOVER_GUARDING_TIMER_MS_INT =
             "qns.minimum_handover_guarding_timer_ms_int";
 
     /**
-     * List of 4 items indicating the RTP media metrics criteria to be set ,to make HO decision
-     * during Call. The three items part of integer array is jitter , Packet loss rate & RTP
-     * interval.
+     * This indicates time duration for packet loss rate sustained.
      *
-     * <p>{@link QnsConstants}. The values are set as below:
-     *
-     * <ul>
-     *   <li>0: {@link QnsConstants#KEY_DEFAULT_JITTER}
-     *   <li>1: {@link QnsConstants#KEY_DEFAULT_PACKET_LOSS_RATE}
-     *   <li>2: {@link QnsConstants#KEY_DEFAULT_PACKET_LOSS_TIME_MILLIS}
-     *   <li>3: {@link QnsConstants#KEY_DEFAULT_NO_RTP_INTERVAL_MILLIS}
-     * </ul>
-     *
-     * {@code QnsConstants#KEY_DEFAULT_JITTER , QnsConstants#KEY_DEFAULT_PACKET_LOSS_RATE ,
-     * QnsConstants#KEY_DEFAULT_NO_RTP_INTERVAL }: If set , indicates the jitter : Indicating the
-     * latentcy , Packet loss rate : Indicating the percentage loss & RTP interval indicating the
-     * interval in secs criteria to determine the HO decision . The default value for this key is
-     * {@code QnsConstants#KEY_DEFAULT_JITTER, QnsConstants#KEY_DEFAULT_PACKET_LOSS_RATE,
-     * QnsConstants#KEY_DEFAULT_PACKET_LOSS_TIME_MILLIS,
-     * QnsConstants#KEY_DEFAULT_NO_RTP_INTERVAL_MILLIS}
+     * <p/> The default value for this key is {@code
+     * QnsConstants#KEY_DEFAULT_PACKET_LOSS_TIME_MILLIS}
      */
-    static final String KEY_QNS_RTP_METRICS_INT_ARRAY = "qns.rtp_metrics_int_array";
+    static final String KEY_QNS_MEDIA_THRESHOLD_RTP_PACKET_LOSS_TIME_MILLIS_INT =
+            "qns.media_threshold_rtp_packet_loss_time_millis";
 
     /**
      * Specify a list of the waiting time(millisecond) for the preferred transport type when power
@@ -642,7 +617,7 @@ class QnsCarrierConfigManager {
      * List of Array items indicating the Access Network Allowed For IMS network capability. The
      * values are set as below: Format "<accessNetwork>:<meas_type>:<gap>" "eutran:rsrp:-2"
      * "ngran:ssrsrp:2" Note: Similar format followed across different accessNetwork & Measurement
-     * TYpes The default value for this key is {@Code ""}
+     * Types. The default value for this key is "".
      */
     static final String KEY_QNS_ROVEIN_THRESHOLD_GAP_WITH_GUARD_TIMER_STRING_ARRAY =
             "qns.rove_in_threshold_gap_with_guard_timer_string_array";
@@ -656,7 +631,7 @@ class QnsCarrierConfigManager {
      * <!-- fallback WWAN with ImsReason 240,243,323~350 during 90sec -->
      * <item value="cause=240|243|323~350, time=90000"/> </string-array>
      *
-     * <p>The default value for this key is {@Code ""}
+     * <p>The default value for this key is "".
      */
     static final String KEY_QNS_FALLBACK_WWAN_IMS_UNREGISTRATION_REASON_STRING_ARRAY =
             "qns.fallback_wwan_ims_unregistration_reason_string_array";
@@ -671,89 +646,72 @@ class QnsCarrierConfigManager {
      * <!-- fallback WWAN with ImsReason 240,243,323~350 during 90sec -->
      * <item value="cause=240|243|323~350, time=90000"/> </string-array>
      *
-     * <p>The default value for this key is {@Code ""}
+     * <p>The default value for this key is "".
      */
     static final String KEY_QNS_FALLBACK_WWAN_IMS_HO_REGISTER_FAIL_REASON_STRING_ARRAY =
-            "qns.fallback_wwan_ims_ho_reigster_fail_reason_string_array";
+            "qns.fallback_wwan_ims_ho_register_fail_reason_string_array";
 
     /**
-     * String array indicating network capabilities that they check international roaming condition.
+     * Specifies override the call precondition policy of AccessNetworkSelectionPolicy when the
+     * Sip Dialog Session is active.
+     * This Sip Dialog Session policy is applied when there is no calling in the subscription, and
+     * when the device is in a calling state, the calling policy is used first.
      *
-     * <p><string-array name="exclude_domestic_roaming_condition_string_array" num="3"> <item
-     * value="ims"/> <item value="emergency"/> <item value="xcap"/> </string-array>
+     * <p> If the Sip Dialog Session is active, the AccessNetworkSelectionPolicy is applied as one
+     * of three policies: none, follow policy as voice call or as video call.
+     * <li>0: {@code QnsConstants#SIP_DIALOG_SESSION_POLICY_NONE} not Applied. The default value
+     * for this key.
+     * <li>1: {@code QnsConstants#SIP_DIALOG_SESSION_POLICY_FOLLOW_VOICE_CALL} apply voice call
+     * policy.
+     * <li>2: {@code QnsConstants#SIP_DIALOG_SESSION_POLICY_FOLLOW_VIDEO_CALL}  apply video call
+     * policy.
      */
-    static final String KEY_APN_TYPES_WITH_INTERNATIONAL_ROAMING_CONDITION_STRING_ARRAY =
-            "qns.apn_types_with_international_roaming_condition_string_array";
+    static final String KEY_SIP_DIALOG_SESSION_POLICY_INT = "qns.sip_dialog_session_policy_int";
 
     /**
-     * String array indicating PLMN list to be regarded as international roaming.
+     * List of Array items indicating hysteresis db levels based on access network and measurement
+     * type , whose value to be used at api
+     * {@link SignalThresholdInfo#Builder().setHysteresisDb(int)}
+     * The values are set as Format "<accessNetwork>:<meas_type>:<hysteresisDb>"
+     * Ex: "eutran:rsrp:2","ngran:ssrsrp:1"
      *
-     * <p> If only MCC is included without MNC, PLMNs that they have same MCC value will be
-     * regarded as international roaming.
-     * <string-array name="plmn_list_regarded_as_international_roaming_string_array" num="3">
-     *     <item value="32070"/>
-     *     <item value="320157"/>
-     *     <item value="318"/>
-     * </string-array>
-     */
-    static final String KEY_PLMN_LIST_REGARDED_AS_INTERNATIONAL_ROAMING_STRING_ARRAY =
-            "plmn_list_regarded_as_international_roaming_string_array";
-
-    /**
-     * String array indicating PLMN list to be regarded as domestic roaming.
+     * The default value or if value set is less than zero,
+     * for this key is {@link QnsConstants#KEY_DEFAULT_VALUE}
      *
-     * <p> If only MCC is included without MNC, PLMNs that they have same MCC value will be
-     * regarded as domestic roaming.
-     * <string-array name="plmn_list_regarded_as_domestic_roaming_string_array" num="3">
-     *     <item value="32070"/>
-     *     <item value="320157"/>
-     *     <item value="318"/>
-     * </string-array>
      */
-    static final String KEY_PLMN_LIST_REGARDED_AS_DOMESTIC_ROAMING_STRING_ARRAY =
-            "plmn_list_regarded_as_domestic_roaming_string_array";
+    public static final String KEY_QNS_CELLULAR_SIGNAL_STRENGTH_HYSTERESIS_DB_STRING_ARRAY =
+            "qns.cellular_signal_strength_hysteresis_db_string_array";
 
-    private static final SparseArray<QnsCarrierConfigManager> mQnsCarrierConfigManagers =
-            new SparseArray<>();
+    private static final Map<Integer, String> sAccessNetworkMap = Map.of(
+            AccessNetworkConstants.AccessNetworkType.EUTRAN, "eutran",
+            AccessNetworkConstants.AccessNetworkType.UTRAN, "utran",
+            AccessNetworkConstants.AccessNetworkType.NGRAN, "ngran",
+            AccessNetworkConstants.AccessNetworkType.GERAN, "geran",
+            AccessNetworkConstants.AccessNetworkType.IWLAN, "wifi"
+    );
 
-    static HashMap<Integer, String> sAccessNetworkMap =
-            new HashMap<Integer, String>() {
-                {
-                    put(AccessNetworkConstants.AccessNetworkType.EUTRAN, "eutran");
-                    put(AccessNetworkConstants.AccessNetworkType.UTRAN, "utran");
-                    put(AccessNetworkConstants.AccessNetworkType.NGRAN, "ngran");
-                    put(AccessNetworkConstants.AccessNetworkType.GERAN, "geran");
-                    put(AccessNetworkConstants.AccessNetworkType.IWLAN, "wifi");
-                }
-            };
+    private static final Map<Integer, String> sMeasTypeMap = Map.of(
+            SIGNAL_MEASUREMENT_TYPE_RSRP, "rsrp",
+            SIGNAL_MEASUREMENT_TYPE_RSRQ, "rsrq",
+            SIGNAL_MEASUREMENT_TYPE_RSSNR, "rssnr",
+            SIGNAL_MEASUREMENT_TYPE_SSRSRP, "ssrsrp",
+            SIGNAL_MEASUREMENT_TYPE_SSRSRQ, "ssrsrq",
+            SIGNAL_MEASUREMENT_TYPE_SSSINR, "sssinr",
+            SIGNAL_MEASUREMENT_TYPE_RSCP, "rscp",
+            SIGNAL_MEASUREMENT_TYPE_RSSI, "rssi",
+            SIGNAL_MEASUREMENT_TYPE_ECNO, "ecno"
+    );
 
-    static HashMap<Integer, String> sMeasTypeMap =
-            new HashMap<Integer, String>() {
-                {
-                    put(SIGNAL_MEASUREMENT_TYPE_RSRP, "rsrp");
-                    put(SIGNAL_MEASUREMENT_TYPE_RSRQ, "rsrq");
-                    put(SIGNAL_MEASUREMENT_TYPE_RSSNR, "rssnr");
-                    put(SIGNAL_MEASUREMENT_TYPE_SSRSRP, "ssrsrp");
-                    put(SIGNAL_MEASUREMENT_TYPE_SSRSRQ, "ssrsrq");
-                    put(SIGNAL_MEASUREMENT_TYPE_SSSINR, "sssinr");
-                    put(SIGNAL_MEASUREMENT_TYPE_RSCP, "rscp");
-                    put(SIGNAL_MEASUREMENT_TYPE_RSSI, "rssi");
-                    put(SIGNAL_MEASUREMENT_TYPE_ECNO, "ecno");
-                }
-            };
-
-    static HashMap<Integer, String> sCallTypeMap =
-            new HashMap<Integer, String>() {
-                {
-                    put(QnsConstants.CALL_TYPE_IDLE, "idle");
-                    put(QnsConstants.CALL_TYPE_VOICE, "voice");
-                    put(QnsConstants.CALL_TYPE_VIDEO, "video");
-                }
-            };
+    private static final Map<Integer, String> sCallTypeMap = Map.of(
+            QnsConstants.CALL_TYPE_IDLE, "idle",
+            QnsConstants.CALL_TYPE_VOICE, "voice",
+            QnsConstants.CALL_TYPE_VIDEO, "video"
+    );
 
     private final String mLogTag;
     private final int mSlotIndex;
     private final Context mContext;
+    private boolean mIsConfigLoaded = false;
     protected int mSubId;
     protected int mCurrCarrierId;
     private final QnsEventDispatcher mQnsEventDispatcher;
@@ -777,7 +735,7 @@ class QnsCarrierConfigManager {
     private int mQnsImsTransportType;
     private int mQnsSosTransportType;
     private int mQnsMmsTransportType;
-    private int mQnsXcapTransportType;
+    private int[] mQnsXcapSupportedAccessNetworkTypes;
     private int mQnsCbsTransportType;
     private int mXcapRatPreference;
     private int mSosRatPreference;
@@ -785,12 +743,14 @@ class QnsCarrierConfigManager {
     private int mCbsRatPreference;
     private int mNetworkEnableHysteresisTimer;
     private int mMinimumHandoverGuardingTimer;
+    private int mVowifiRegistrationTimerForVowifiActivation;
+    private int mSipDialogSessionPolicy;
 
     private int[] mWwanHysteresisTimer;
     private int[] mWlanHysteresisTimer;
     private int[] mNonImsWwanHysteresisTimer;
     private int[] mNonImsWlanHysteresisTimer;
-    private int[] mRTPMetricsData;
+    private int[] mRTPMetricsData = new int[4];
     private int[] mWaitingTimerForPreferredTransport;
     private int[] mAllowMaxIwlanHoCountOnReason;
     private int[] mHoRestrictTimeOnRtpQuality;
@@ -800,18 +760,17 @@ class QnsCarrierConfigManager {
     private String mWlanRttBackhaulCheckConfigsOnPing;
     private String[] mImsAllowedRats;
     private String[] mRoveInGuardTimerConditionThresholdGaps;
-    private String[] mApnTypesInternationalRoamingCheck;
-    private String[] mPlmnsRegardedAsDomesticRoaming;
-    private String[] mPlmnsRegardedAsInternationalRoaming;
     private String[] mFallbackOnInitialConnectionFailure;
+    private String[] mAccessNetworkMeasurementHysteresisDb;
 
-    private @NonNull final List<FallbackRule> mFallbackWwanRuleWithImsUnregistered =
-            new ArrayList<>();
-    private @NonNull final List<FallbackRule> mFallbackWwanRuleWithImsHoRegisterFail =
-            new ArrayList<>();
+    @NonNull
+    private final List<FallbackRule> mFallbackWwanRuleWithImsUnregistered = new ArrayList<>();
+
+    @NonNull
+    private final List<FallbackRule> mFallbackWwanRuleWithImsHoRegisterFail = new ArrayList<>();
 
     /** Rules for handover between IWLAN and cellular network. */
-    private @NonNull List<HandoverRule> mHandoverRuleList = new ArrayList<>();
+    @NonNull private List<HandoverRule> mHandoverRuleList = new ArrayList<>();
 
     protected QnsRegistrantList mQnsCarrierConfigLoadedRegistrants = new QnsRegistrantList();
     protected QnsRegistrantList mQnsCarrierConfigChangedRegistrants = new QnsRegistrantList();
@@ -900,7 +859,7 @@ class QnsCarrierConfigManager {
         @Override
         public String toString() {
             StringBuilder builder = new StringBuilder();
-            builder.append("FallbackRule time:" + mBackoffTimeMillis);
+            builder.append("FallbackRule time:").append(mBackoffTimeMillis);
             if (mPreferenceMode == -1) {
                 builder.append(" ");
             } else if (mPreferenceMode == QnsConstants.CELL_PREF) {
@@ -910,7 +869,7 @@ class QnsCarrierConfigManager {
             }
             builder.append(" reasons:");
             for (Integer i : mReasons) {
-                builder.append(i + " ");
+                builder.append(i).append(" ");
             }
             return builder.toString();
         }
@@ -943,21 +902,21 @@ class QnsCarrierConfigManager {
         private static final String RULE_TAG_ROAMING = "roaming";
 
         /** Handover rule type. */
-        final @HandoverRuleType int mHandoverRuleType;
+        @HandoverRuleType final int mHandoverRuleType;
 
         /** The applicable source access networks for handover. */
-        final @NonNull @AccessNetworkConstants.RadioAccessNetworkType Set<Integer>
-                mSourceAccessNetworks;
+        @NonNull @AccessNetworkConstants.RadioAccessNetworkType
+        final Set<Integer> mSourceAccessNetworks;
 
         /** The applicable target access networks for handover. */
-        final @NonNull @AccessNetworkConstants.RadioAccessNetworkType Set<Integer>
-                mTargetAccessNetworks;
+        @NonNull @AccessNetworkConstants.RadioAccessNetworkType
+        final Set<Integer> mTargetAccessNetworks;
 
         /**
          * The network capabilities to any of which this handover rule applies. If is empty, then
          * capability is ignored as a rule matcher.
          */
-        final @NonNull @NetCapability Set<Integer> mNetworkcapabilities;
+        @NonNull @NetCapability final Set<Integer> mNetworkCapabilities;
 
         /** {@code true} indicates this policy is only applicable when the device is roaming. */
         final boolean mIsOnlyForRoaming;
@@ -1033,9 +992,10 @@ class QnsCarrierConfigManager {
                         "Need to specify both source and target. " + "\"" + ruleString + "\"");
             }
 
-            if (source.contains(AccessNetworkConstants.AccessNetworkType.UNKNOWN)) {
-                throw new IllegalArgumentException(
-                        "Source access networks contains unknown. " + "\"" + ruleString + "\"");
+            if (source.contains(AccessNetworkConstants.AccessNetworkType.UNKNOWN)
+                    && type != RULE_TYPE_DISALLOWED) {
+                throw new IllegalArgumentException("Unknown access network can be only specified in"
+                        + " the disallowed rule. \"" + ruleString + "\"");
             }
 
             if (target.contains(AccessNetworkConstants.AccessNetworkType.UNKNOWN)) {
@@ -1065,7 +1025,7 @@ class QnsCarrierConfigManager {
             mSourceAccessNetworks = source;
             mTargetAccessNetworks = target;
             this.mHandoverRuleType = type;
-            mNetworkcapabilities = capabilities;
+            mNetworkCapabilities = capabilities;
             mIsOnlyForRoaming = roaming;
         }
 
@@ -1084,7 +1044,7 @@ class QnsCarrierConfigManager {
                     + ", isRoaming="
                     + mIsOnlyForRoaming
                     + ", capabilities="
-                    + QnsUtils.networkCapabilitiesToString(mNetworkcapabilities)
+                    + QnsUtils.networkCapabilitiesToString(mNetworkCapabilities)
                     + "]";
         }
     }
@@ -1098,15 +1058,17 @@ class QnsCarrierConfigManager {
         public void handleMessage(Message message) {
             switch (message.what) {
                 case QnsEventDispatcher.QNS_EVENT_CARRIER_CONFIG_CHANGED:
-                    Log.d(mLogTag, "Event Received QNS_EVENT_CARRIER_CONFIG_CHANGED");
+                    Log.d(mLogTag, "Event received QNS_EVENT_CARRIER_CONFIG_CHANGED");
                     if (SubscriptionManager.isValidSubscriptionId(getSubId())) {
-                        int mNewCarrierID = getCarrierId();
-                        Log.d(mLogTag, "new carrier id " + mNewCarrierID);
-                        Log.d(mLogTag, "current carrier id " + mCurrCarrierId);
-                        if (mNewCarrierID != 0 && mNewCarrierID != UNKNOWN_CARRIER_ID) {
-                            if (mCurrCarrierId != mNewCarrierID) {
-                                mCurrCarrierId = mNewCarrierID;
+                        int newCarrierID = getCarrierId();
+                        Log.d(
+                                mLogTag,
+                                "Carrier Id: current=" + mCurrCarrierId + ", new=" + newCarrierID);
+                        if (newCarrierID != 0 && newCarrierID != UNKNOWN_CARRIER_ID) {
+                            if (mCurrCarrierId != newCarrierID) {
+                                mCurrCarrierId = newCarrierID;
                                 loadQnsConfigurations();
+                                mIsConfigLoaded = true;
                                 notifyLoadQnsConfigurationsCompleted();
                             } else {
                                 if (isQnsConfigChanged()) {
@@ -1126,21 +1088,18 @@ class QnsCarrierConfigManager {
     /**
      * Constructor to Initial Slot and Context whose carrier config ID needs to be loaded along with
      * initialising the Action Intent on which Carrier Config ID to be loaded.
-     *
-     * @param slotIndex : Constructor for initialising the current Slot ID
-     * @param context : Constructor for initialising the current context
      */
-    private QnsCarrierConfigManager(int slotIndex, Context context) {
+    QnsCarrierConfigManager(Context context, QnsEventDispatcher dispatcher, int slotIndex) {
+        mSlotIndex = slotIndex;
+        mContext = context;
         mLogTag =
                 QnsConstants.QNS_TAG
                         + "_"
                         + QnsCarrierConfigManager.class.getSimpleName()
                         + "_"
-                        + slotIndex;
-        mQnsEventDispatcher = QnsEventDispatcher.getInstance(context, slotIndex);
-        mAnspConfigMgr = QnsCarrierAnspSupportConfig.getInstance(context, slotIndex);
-        mSlotIndex = slotIndex;
-        mContext = context;
+                        + mSlotIndex;
+        mQnsEventDispatcher = dispatcher;
+        mAnspConfigMgr = new QnsCarrierAnspSupportConfig(slotIndex);
 
         HandlerThread handlerThread = new HandlerThread(mLogTag);
         handlerThread.start();
@@ -1162,60 +1121,26 @@ class QnsCarrierConfigManager {
         // To do : Operator Update on Threshold changes handling
     }
 
-    /**
-     * Below API is exposed to other classes in QNS package to register for carrier config Loading
-     * corresponding key items from xml/bundle date based on NetworkProviderImpl
-     *
-     * @param context : Context at which QNSCarrierConfigManager instance to be created
-     * @param slotIndex : slot ID at which QNSCarrierConfigManager instance to be created
-     */
-    static QnsCarrierConfigManager getInstance(Context context, int slotIndex) {
-        QnsCarrierConfigManager qnsCarrierConfigManager = mQnsCarrierConfigManagers.get(slotIndex);
-        if (qnsCarrierConfigManager != null) {
-            return qnsCarrierConfigManager;
-        }
-        qnsCarrierConfigManager = new QnsCarrierConfigManager(slotIndex, context);
-        mQnsCarrierConfigManagers.put(slotIndex, qnsCarrierConfigManager);
-        return qnsCarrierConfigManager;
-    }
-
-    /**
-     * Below API is exposed to other classes in QNS package, to close QNS carrier config manager
-     * mapped to slot index & remove the Access Network Selection Policies
-     *
-     * @param slotIndex : slot ID at which QNSCarrierConfigManager to be cloed
-     */
-    static void closeQnsCarrierConfigManager(int slotIndex) {
-        QnsCarrierConfigManager cm = mQnsCarrierConfigManagers.get(slotIndex);
-        if (cm != null) {
-            mQnsCarrierConfigManagers.remove(slotIndex);
-            cm.close();
-        }
-    }
-
     /** Below API clears the current Access Network selection Policies */
     void close() {
         if (mHandler != null) mQnsEventDispatcher.unregisterEvent(mHandler);
-        mAnspConfigMgr.close();
-        mQnsCarrierConfigManagers.remove(mSlotIndex);
     }
 
-    synchronized PersistableBundle readFromCarrierConfigManager(
-            Context context, int slotidx) {
-        PersistableBundle carrierConfigbundle = new PersistableBundle();
+    synchronized PersistableBundle readFromCarrierConfigManager(Context context) {
+        PersistableBundle carrierConfigBundle;
         CarrierConfigManager carrierConfigManager =
                 context.getSystemService(CarrierConfigManager.class);
 
         if (carrierConfigManager == null) {
             throw new IllegalStateException("Carrier config manager is null.");
         }
-        carrierConfigbundle = carrierConfigManager.getConfigForSubId(getSubId());
+        carrierConfigBundle = carrierConfigManager.getConfigForSubId(getSubId());
 
-        return carrierConfigbundle;
+        return carrierConfigBundle;
     }
 
-    synchronized PersistableBundle readFromAssets(Context context, int slotidx) {
-        PersistableBundle assetBundle = new PersistableBundle();
+    synchronized PersistableBundle readFromAssets(Context context) {
+        PersistableBundle assetBundle;
 
         assetBundle = QnsUtils.readQnsDefaultConfigFromAssets(context, mCurrCarrierId);
 
@@ -1229,10 +1154,10 @@ class QnsCarrierConfigManager {
     /** Below API is used for Loading the carrier configurations based on Current Carrier ID */
     void loadQnsConfigurations() {
 
-        PersistableBundle carrierConfigBundle = readFromCarrierConfigManager(mContext, mSlotIndex);
+        PersistableBundle carrierConfigBundle = readFromCarrierConfigManager(mContext);
         Log.d(mLogTag, "CarrierConfig Bundle for Slot: " + mSlotIndex + carrierConfigBundle);
 
-        PersistableBundle assetConfigBundle = readFromAssets(mContext, mSlotIndex);
+        PersistableBundle assetConfigBundle = readFromAssets(mContext);
         Log.d(mLogTag, "AssetConfig Bundle for Slot: " + mSlotIndex + assetConfigBundle);
 
         // load configurations supporting ANE
@@ -1246,6 +1171,10 @@ class QnsCarrierConfigManager {
 
         // Load configs using Carrier Config Manager Keys
         loadDirectFromCarrierConfigManagerKey(carrierConfigBundle);
+
+        loadWfcConfigurations(carrierConfigBundle, assetConfigBundle);
+
+        loadMediaThreshold(carrierConfigBundle, assetConfigBundle);
     }
 
     /**
@@ -1255,7 +1184,7 @@ class QnsCarrierConfigManager {
     void loadDirectFromCarrierConfigManagerKey(PersistableBundle bundleCarrier) {
         loadHandoverRules(
                 bundleCarrier, null, CarrierConfigManager.KEY_IWLAN_HANDOVER_POLICY_STRING_ARRAY);
-        loadCarrierConfig(bundleCarrier, null);
+        loadCarrierConfig(bundleCarrier);
     }
 
     /**
@@ -1265,14 +1194,14 @@ class QnsCarrierConfigManager {
      * @return : true/false
      */
     synchronized boolean isQnsConfigChanged() {
-        PersistableBundle carrierConfigBundle = readFromCarrierConfigManager(mContext, mSlotIndex);
+        PersistableBundle carrierConfigBundle = readFromCarrierConfigManager(mContext);
         Log.d(
                 mLogTag,
                 "Check carrier config for Qns item changefor_slot: "
                         + mSlotIndex
                         + "_"
                         + carrierConfigBundle);
-        PersistableBundle assetConfigBundle = readFromAssets(mContext, mSlotIndex);
+        PersistableBundle assetConfigBundle = readFromAssets(mContext);
         Log.d(
                 mLogTag,
                 "Check Asset config for Qns item changefor_slot: "
@@ -1321,7 +1250,7 @@ class QnsCarrierConfigManager {
             return false;
         } else {
             mHandoverRuleList = new ArrayList<>(handoverUpdateRuleList);
-            Log.d(mLogTag, "New rule Updated:" + mHandoverRuleList.toString());
+            Log.d(mLogTag, "New rule Updated:" + mHandoverRuleList);
             handoverUpdateRuleList.clear();
             return true;
         }
@@ -1394,8 +1323,11 @@ class QnsCarrierConfigManager {
                 getConfig(bundleCarrier, bundleAsset, KEY_QNS_SOS_TRANSPORT_TYPE_INT);
         mQnsMmsTransportType =
                 getConfig(bundleCarrier, bundleAsset, KEY_QNS_MMS_TRANSPORT_TYPE_INT);
-        mQnsXcapTransportType =
-                getConfig(bundleCarrier, bundleAsset, KEY_QNS_XCAP_TRANSPORT_TYPE_INT);
+        mQnsXcapSupportedAccessNetworkTypes =
+                getConfig(
+                        bundleCarrier,
+                        bundleAsset,
+                        CarrierConfigManager.ImsSs.KEY_XCAP_OVER_UT_SUPPORTED_RATS_INT_ARRAY);
         mQnsCbsTransportType =
                 getConfig(bundleCarrier, bundleAsset, KEY_QNS_CBS_TRANSPORT_TYPE_INT);
         mQnsCbsTransportType =
@@ -1437,7 +1369,6 @@ class QnsCarrierConfigManager {
                         bundleCarrier,
                         bundleAsset,
                         KEY_QNS_HO_RESTRICT_TIME_WITH_LOW_RTP_QUALITY_MILLIS_INT_ARRAY);
-        mRTPMetricsData = getConfig(bundleCarrier, bundleAsset, KEY_QNS_RTP_METRICS_INT_ARRAY);
         mWlanRttBackhaulCheckConfigsOnPing =
                 getConfig(
                         bundleCarrier,
@@ -1456,23 +1387,25 @@ class QnsCarrierConfigManager {
                         bundleCarrier,
                         bundleAsset,
                         KEY_QNS_ROVEIN_THRESHOLD_GAP_WITH_GUARD_TIMER_STRING_ARRAY);
-        mApnTypesInternationalRoamingCheck =
+        mSipDialogSessionPolicy =
+                getConfig(bundleCarrier, bundleAsset, KEY_SIP_DIALOG_SESSION_POLICY_INT);
+        mAccessNetworkMeasurementHysteresisDb =
                 getConfig(
                         bundleCarrier,
                         bundleAsset,
-                        KEY_APN_TYPES_WITH_INTERNATIONAL_ROAMING_CONDITION_STRING_ARRAY);
-        mPlmnsRegardedAsInternationalRoaming =
-                getConfig(
-                        bundleCarrier,
-                        bundleAsset,
-                        KEY_PLMN_LIST_REGARDED_AS_INTERNATIONAL_ROAMING_STRING_ARRAY);
-        mPlmnsRegardedAsDomesticRoaming =
-                getConfig(
-                        bundleCarrier,
-                        bundleAsset,
-                        KEY_PLMN_LIST_REGARDED_AS_DOMESTIC_ROAMING_STRING_ARRAY);
+                        KEY_QNS_CELLULAR_SIGNAL_STRENGTH_HYSTERESIS_DB_STRING_ARRAY);
 
         loadFallbackPolicyWithImsRegiFail(bundleCarrier, bundleAsset);
+    }
+
+    @VisibleForTesting
+    void loadWfcConfigurations(PersistableBundle bundleCarrier, PersistableBundle bundleAsset) {
+
+        mVowifiRegistrationTimerForVowifiActivation =
+                getConfig(
+                        bundleCarrier,
+                        bundleAsset,
+                        KEY_QNS_VOWIFI_REGISTATION_TIMER_FOR_VOWIFI_ACTIVATION_INT);
     }
 
     @VisibleForTesting
@@ -1540,19 +1473,12 @@ class QnsCarrierConfigManager {
                     case "cause":
                         String[] cause = value.trim().split("\\s*\\|\\s*");
                         for (String c : cause) {
-                            if (c.indexOf("~") == -1) {
+                            if (!c.contains("~")) {
                                 reasons.add(Integer.parseInt(c));
                             } else {
                                 String[] tok = c.trim().split("\\s*~\\s*");
-                                if (tokens.length != 2) {
-                                    throw new IllegalArgumentException(
-                                            "illegal cause range "
-                                                    + ruleString
-                                                    + ", tokens="
-                                                    + Arrays.toString(tok));
-                                }
-                                int start = Integer.valueOf(tok[0]);
-                                int end = Integer.valueOf(tok[1]);
+                                int start = Integer.parseInt(tok[0]);
+                                int end = Integer.parseInt(tok[1]);
                                 for (int i = start; i <= end; i++) {
                                     reasons.add(i);
                                 }
@@ -1560,7 +1486,7 @@ class QnsCarrierConfigManager {
                         }
                         break;
                     case "time":
-                        time = Integer.valueOf(value);
+                        time = Integer.parseInt(value);
                         break;
                     case "preference":
                         if (value.equals("cell")) {
@@ -1611,13 +1537,32 @@ class QnsCarrierConfigManager {
         }
     }
 
+    void loadMediaThreshold(PersistableBundle bundleCarrier, PersistableBundle assetConfigBundle) {
+        //read Jitter
+        mRTPMetricsData[0] = getConfig(
+                bundleCarrier, null,
+                CarrierConfigManager.ImsVoice.KEY_VOICE_RTP_JITTER_THRESHOLD_MILLIS_INT);
+        //read Packet Loss Rate
+        mRTPMetricsData[1] = getConfig(
+                bundleCarrier, null,
+                CarrierConfigManager.ImsVoice.KEY_VOICE_RTP_PACKET_LOSS_RATE_THRESHOLD_INT);
+        //read Inactivity Time
+        long inactivityTime = getConfig(
+                bundleCarrier, null,
+                CarrierConfigManager.ImsVoice.KEY_VOICE_RTP_INACTIVITY_TIME_THRESHOLD_MILLIS_LONG);
+        mRTPMetricsData[3] = (int) inactivityTime;
+        //read Packet Loss Duration
+        mRTPMetricsData[2] = getConfig(
+                bundleCarrier, assetConfigBundle,
+                KEY_QNS_MEDIA_THRESHOLD_RTP_PACKET_LOSS_TIME_MILLIS_INT);
+    }
+
     /** Updated handover rules from carrier config. */
     @VisibleForTesting
     List<HandoverRule> updateHandoverRules(
             PersistableBundle bundleCarrier, PersistableBundle bundleAsset, String key) {
         List<HandoverRule> readNewHandoverRuleList = new ArrayList<>();
         synchronized (this) {
-            readNewHandoverRuleList.clear();
             String[] handoverRulesStrings = getConfig(bundleCarrier, bundleAsset, key);
             if (handoverRulesStrings != null) {
                 for (String ruleString : handoverRulesStrings) {
@@ -1636,7 +1581,7 @@ class QnsCarrierConfigManager {
 
     /** Load carrier config. */
     @VisibleForTesting
-    void loadCarrierConfig(PersistableBundle bundleCarrier, PersistableBundle bundleAsset) {
+    void loadCarrierConfig(PersistableBundle bundleCarrier) {
         mIsMmtelCapabilityRequired =
                 getConfig(
                         bundleCarrier,
@@ -1674,11 +1619,10 @@ class QnsCarrierConfigManager {
 
     /** Notify all the registrants of the Slot loaded after carrier config loading is Completed */
     protected void notifyLoadQnsConfigurationsCompleted() {
-
         if (mQnsCarrierConfigLoadedRegistrants != null) {
             mQnsCarrierConfigLoadedRegistrants.notifyRegistrants();
         } else {
-            Log.d(mLogTag, "notifyLoadQNSConfigurationsCompleted. no Registrant.");
+            Log.d(mLogTag, "notifyLoadQnsConfigurationsCompleted. no Registrant.");
         }
     }
 
@@ -1688,7 +1632,7 @@ class QnsCarrierConfigManager {
         if (mQnsCarrierConfigChangedRegistrants != null) {
             mQnsCarrierConfigChangedRegistrants.notifyRegistrants();
         } else {
-            Log.d(mLogTag, "notifyQnsConfigurationschanged. no Registrant.");
+            Log.d(mLogTag, "notifyQnsConfigurationsChanged. no Registrant.");
         }
     }
 
@@ -1696,18 +1640,22 @@ class QnsCarrierConfigManager {
      * API exposed for other classes to register for notification with handlers on Carrier
      * Configuration Loaded
      *
-     * @param h Handler to receive event
+     * @param h    Handler to receive event
      * @param what Event on which to be handled
      */
     void registerForConfigurationLoaded(Handler h, int what) {
         mQnsCarrierConfigLoadedRegistrants.addUnique(h, what, null);
+        if (mIsConfigLoaded) {
+            // notify the handler if config is already loaded.
+            h.sendEmptyMessage(what);
+        }
     }
 
     /**
      * API exposed for other classes to register for notification with handlers on Carrier
      * Configuration changed
      *
-     * @param h Handler to receive event
+     * @param h    Handler to receive event
      * @param what Event on which to be handled
      */
     void registerForConfigurationChanged(Handler h, int what) {
@@ -1822,8 +1770,8 @@ class QnsCarrierConfigManager {
                     && rule.mTargetAccessNetworks.contains(destAn)) {
                 // if no capability rule specified, data network capability is considered matched.
                 // otherwise, any capabilities overlap is also considered matched.
-                if (rule.mNetworkcapabilities.isEmpty()
-                        || rule.mNetworkcapabilities.contains(netCapability)) {
+                if (rule.mNetworkCapabilities.isEmpty()
+                        || rule.mNetworkCapabilities.contains(netCapability)) {
                     if (rule.mHandoverRuleType == HandoverRule.RULE_TYPE_DISALLOWED) {
                         Log.d(mLogTag, "isHandoverAllowedByPolicy:Not allowed by policy " + rule);
                         return false;
@@ -1857,7 +1805,7 @@ class QnsCarrierConfigManager {
      * This method returns if the Guard timer (Ping Pong) hysteresis is preference specific
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
+     * True / False
      */
     boolean isGuardTimerHysteresisOnPrefSupported() {
 
@@ -1868,7 +1816,7 @@ class QnsCarrierConfigManager {
      * This method returns if the network(HOME or ROAM) requires handover guard timer.
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
+     * True / False
      */
     boolean isHysteresisTimerEnabled(int coverage) {
         if (mNetworkEnableHysteresisTimer == QnsConstants.COVERAGE_BOTH
@@ -1935,7 +1883,7 @@ class QnsCarrierConfigManager {
      * at handover guarding time.
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
+     * True / False
      */
     boolean isRoveOutWithWiFiLowQualityAtGuardingTime() {
 
@@ -1963,7 +1911,7 @@ class QnsCarrierConfigManager {
      * This method returns the Transport type Preference on Power On.
      *
      * @return : Based on Carrier Config Settings Possible values (3000msec:Default or operator
-     *     customisation.
+     * customisation.
      */
     int getWIFIRssiBackHaulTimer() {
         return mWifiThresBackHaulTimer;
@@ -1973,7 +1921,7 @@ class QnsCarrierConfigManager {
      * This method returns Cellular SS Backhaul Timer.
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values ( 0
-     *     : Invalid or 320ms)
+     * : Invalid or 320ms)
      */
     int getCellularSSBackHaulTimer() {
 
@@ -1984,7 +1932,7 @@ class QnsCarrierConfigManager {
      * This method returns IWLAN HO Avoid time due to Low RTP Quality Backhaul Timer.
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values ( 0
-     *     : or operator requirement)
+     * : or operator requirement)
      */
     int getHoRestrictedTimeOnLowRTPQuality(
             @AccessNetworkConstants.RadioAccessNetworkType int accessNetwork) {
@@ -2002,8 +1950,8 @@ class QnsCarrierConfigManager {
      * This method returns QNS preferred transport type for network capabilities / Services
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     TRANSPORT_TYPE_ALLOWED_WWAN = 0 TRANSPORT_TYPE_ALLOWED_IWLAN = 1
-     *     TRANSPORT_TYPE_ALLOWED_BOTH = 2
+     * TRANSPORT_TYPE_ALLOWED_WWAN = 0 TRANSPORT_TYPE_ALLOWED_IWLAN = 1
+     * TRANSPORT_TYPE_ALLOWED_BOTH = 2
      */
     int getQnsSupportedTransportType(int netCapability) {
         if (netCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
@@ -2013,7 +1961,19 @@ class QnsCarrierConfigManager {
         } else if (netCapability == NetworkCapabilities.NET_CAPABILITY_MMS) {
             return mQnsMmsTransportType;
         } else if (netCapability == NetworkCapabilities.NET_CAPABILITY_XCAP) {
-            return mQnsXcapTransportType;
+            HashSet<Integer> supportedTransportType = new HashSet<>();
+            if (mQnsXcapSupportedAccessNetworkTypes != null) {
+                Arrays.stream(mQnsXcapSupportedAccessNetworkTypes)
+                        .forEach(accessNetwork -> supportedTransportType.add(
+                                QnsUtils.getTransportTypeFromAccessNetwork(accessNetwork)));
+            }
+            if (supportedTransportType.contains(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)) {
+                if (supportedTransportType.contains(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)) {
+                    return QnsConstants.TRANSPORT_TYPE_ALLOWED_BOTH;
+                }
+                return QnsConstants.TRANSPORT_TYPE_ALLOWED_IWLAN;
+            }
+            return QnsConstants.TRANSPORT_TYPE_ALLOWED_WWAN;
         } else if (netCapability == NetworkCapabilities.NET_CAPABILITY_CBS) {
             return mQnsCbsTransportType;
         }
@@ -2092,14 +2052,14 @@ class QnsCarrierConfigManager {
      * This method returns the timer millis for the minimum guarding timer.
      *
      * @return the minimum guarding timer in millis. applies when handover guarding is disabled or
-     *     there is no guarding time.
+     * there is no guarding time.
      */
     int getMinimumHandoverGuardingTimer() {
         int timer = mMinimumHandoverGuardingTimer;
-        if (timer < QnsConstants.CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER) {
-            timer = QnsConstants.CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER;
+        if (timer <= 0) {
+            return 0;
         }
-        if (timer > QnsConstants.CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT) {
+        if (timer >= QnsConstants.CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT) {
             timer = QnsConstants.CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER_LIMIT;
         }
         return timer;
@@ -2110,27 +2070,51 @@ class QnsCarrierConfigManager {
      * Guard timer Running / Expired conditions from Evaluator
      *
      * @return : Based on Carrier Config Settings & operator requirement Default Value : 0 gap
-     *     offset (Means different threshold for Guard timer conditions not enabled)
+     * offset (Means different threshold for Guard timer conditions not enabled)
      */
     int getThresholdGapWithGuardTimer(
             @AccessNetworkConstants.RadioAccessNetworkType int accessNetwork, int measType) {
 
-        if (mRoveInGuardTimerConditionThresholdGaps == null) {
+        return getValueForMeasurementType(
+                accessNetwork, measType, mRoveInGuardTimerConditionThresholdGaps);
+
+    }
+
+    /**
+     *  This method returns hysteresis Dbm level for ran and measurement type configured.
+     *
+     * @return : Based on Carrier Config Settings & operator requirement Default Value.
+     * Note: If configured value set is less than zero or not set,
+     * {@link QnsConstants#KEY_DEFAULT_VALUE}
+     */
+    public int getWwanHysteresisDbLevel(
+            @AccessNetworkConstants.RadioAccessNetworkType int accessNetwork, int measType) {
+
+        int hysteresisDb = getValueForMeasurementType(
+                accessNetwork, measType, mAccessNetworkMeasurementHysteresisDb);
+        return hysteresisDb >= 0 ? hysteresisDb : QnsConstants.KEY_DEFAULT_VALUE;
+    }
+
+    private int getValueForMeasurementType(
+            @AccessNetworkConstants.RadioAccessNetworkType int accessNetwork, int measType,
+            String [] measurementValues) {
+
+        if (measurementValues == null) {
             return QnsConstants.KEY_DEFAULT_VALUE;
         }
-        if (!mRoveInGuardTimerConditionThresholdGaps[0].isEmpty()) {
-            for (String check_offset : mRoveInGuardTimerConditionThresholdGaps) {
-                String[] gap = check_offset.split(":");
-                String access_network = sAccessNetworkMap.get(accessNetwork);
-                String measurement_Type = sMeasTypeMap.get(measType);
 
-                try {
-                    if (gap[0].equalsIgnoreCase(access_network)
-                            && gap[1].equalsIgnoreCase(measurement_Type)) {
-                        return Integer.parseInt(gap[2]);
-                    }
-                } catch (Exception e) {
+        for (String check_offset : measurementValues) {
+            if (check_offset == null || check_offset.isEmpty()) continue;
+            String[] value = check_offset.split(":");
+            String access_network = sAccessNetworkMap.get(accessNetwork);
+            String measurement_Type = sMeasTypeMap.get(measType);
+            try {
+                if (value.length == 3 && value[0].equalsIgnoreCase(access_network)
+                        && value[1].equalsIgnoreCase(measurement_Type)) {
+                    return Integer.parseInt(value[2]);
                 }
+            } catch (Exception e) {
+                e.printStackTrace();
             }
         }
         return QnsConstants.KEY_DEFAULT_VALUE;
@@ -2162,13 +2146,12 @@ class QnsCarrierConfigManager {
     /**
      * Finds and returns a threshold config that meets the given parameter condition.
      *
-     * @param accessNetwork (EUTRAN/UTRAN/NGRAN/GERAN/IWLAN)
-     * @param callType (IDLE/VOICE/VIDEO)
+     * @param accessNetwork   (EUTRAN/UTRAN/NGRAN/GERAN/IWLAN)
+     * @param callType        (IDLE/VOICE/VIDEO)
      * @param measurementType (RSRP/RSRQ/RSSNR/SSRSP/SSRSQ/RSCP/RSSI)
      * @return QnsConfigArray for good, bad and worst thresholds. If the value does not exist or is
-     *     not supported, it is filled with invalid (0x0000FFFF). Note, for the wifi case, the worst
-     *     in thresholds will be invalid.
-     * @return IVALID VALUE(to do description, if not found item or exceptions)
+     * not supported, it is filled with invalid (0x0000FFFF). Note, for the wifi case, the worst
+     * in thresholds will be invalid. INVALID VALUE, if not found item or exceptions.
      */
     QnsConfigArray getThreshold(
             @AccessNetworkConstants.RadioAccessNetworkType int accessNetwork,
@@ -2267,7 +2250,7 @@ class QnsCarrierConfigManager {
     }
 
     QnsConfigArray getWifiRssiThresholdWithoutCellular(int callType) {
-        int[] thresholdList = null;
+        int[] thresholdList;
         String call_Type = sCallTypeMap.get(callType);
 
         if (call_Type == null) {
@@ -2287,12 +2270,11 @@ class QnsCarrierConfigManager {
     /**
      * Finds and returns a policy config that meets the given parameter condition.
      *
-     * @param direction (ROVE_IN / ROVE_OUT)
+     * @param direction    (ROVE_IN / ROVE_OUT)
      * @param preCondition (Types of CALL, PREFERENCE, COVERAGE and so on)
      * @return QnsConfigArray for good, bad and worst policy. If the value does not exist or is not
-     *     supported, it is filled with invalid. (0x0000FFFF). Note, for the wifi case, the worst in
-     *     thresholds will be invalid.
-     * @return null (to do description, if not found item or exceptions)
+     * supported, it is filled with invalid. (0x0000FFFF). Note, for the wifi case, the worst in
+     * thresholds will be invalid. null, if not found item or exceptions.
      */
     String[] getPolicy(
             @QnsConstants.RoveDirection int direction,
@@ -2330,7 +2312,7 @@ class QnsCarrierConfigManager {
     /**
      * This method returns RTP Metrics data of Carrier for HO decision making
      *
-     * @return : config of RTP metrics. refer {@link RtpMetricsConfig}
+     * @return config of RTP metrics. refer {@link RtpMetricsConfig}
      */
     @VisibleForTesting
     RtpMetricsConfig getRTPMetricsData() {
@@ -2342,35 +2324,31 @@ class QnsCarrierConfigManager {
     /**
      * This retrieves fallback timer to WWAN with the reason of IMS unregistered.
      *
-     * @param reason
-     * @param preferMode
      * @return fallback time in millis.
      */
     @VisibleForTesting
-    int getFallbackTimeImsUnreigstered(int reason, int preferMode) {
+    int getFallbackTimeImsUnregistered(int reason, int preferMode) {
         Log.d(
                 mLogTag,
-                "getFallbackTimeImsUnreigstered reason:" + reason + " prefMode:" + preferMode);
+                "getFallbackTimeImsUnregistered reason:" + reason + " prefMode:" + preferMode);
         for (FallbackRule rule : mFallbackWwanRuleWithImsUnregistered) {
             Log.d(mLogTag, rule.toString());
             if (preferMode != QnsConstants.WIFI_ONLY
                     && (rule.mPreferenceMode == -1 || rule.mPreferenceMode == preferMode)) {
                 int time = rule.getFallBackTime(reason);
                 if (time > 0) {
-                    Log.d(mLogTag, "getFallbackTimeImsUnreigstered fallbackTime:" + time);
+                    Log.d(mLogTag, "getFallbackTimeImsUnregistered fallbackTime:" + time);
                     return time;
                 }
             }
         }
-        Log.d(mLogTag, "getFallbackTimeImsUnreigstered fallbackTime:" + 0);
+        Log.d(mLogTag, "getFallbackTimeImsUnregistered fallbackTime:" + 0);
         return 0;
     }
 
     /**
      * This retrieves fallback timer to WWAN with the reason of IMS HO register fail.
      *
-     * @param reason
-     * @param preferMode
      * @return fallback time in millis.
      */
     @VisibleForTesting
@@ -2395,7 +2373,6 @@ class QnsCarrierConfigManager {
      * This method returns Access Network Selection Policy Support configurations with boolean array
      * list type
      *
-     * @return: Boolean array as a list of Boolean Type
      */
     void loadAnspCarrierSupportConfigs(
             PersistableBundle bundleCarrier, PersistableBundle bundleAsset) {
@@ -2438,8 +2415,10 @@ class QnsCarrierConfigManager {
                 || mQnsMmsTransportType == QnsConstants.TRANSPORT_TYPE_ALLOWED_BOTH) {
             netCapabilities.add(NetworkCapabilities.NET_CAPABILITY_MMS);
         }
-        if (mQnsXcapTransportType == QnsConstants.TRANSPORT_TYPE_ALLOWED_IWLAN
-                || mQnsXcapTransportType == QnsConstants.TRANSPORT_TYPE_ALLOWED_BOTH) {
+        if (mQnsXcapSupportedAccessNetworkTypes != null
+                && Arrays.stream(mQnsXcapSupportedAccessNetworkTypes)
+                        .anyMatch(accessNetwork -> QnsUtils.getTransportTypeFromAccessNetwork(
+                                accessNetwork) == AccessNetworkConstants.TRANSPORT_TYPE_WLAN)) {
             netCapabilities.add(NetworkCapabilities.NET_CAPABILITY_XCAP);
         }
         if (mQnsCbsTransportType == QnsConstants.TRANSPORT_TYPE_ALLOWED_IWLAN
@@ -2449,34 +2428,40 @@ class QnsCarrierConfigManager {
         return netCapabilities;
     }
 
+    private static final Map<Integer, String> sRatStringMatcher = Map.of(
+            AccessNetworkConstants.AccessNetworkType.EUTRAN, "LTE",
+            AccessNetworkConstants.AccessNetworkType.NGRAN, "NR",
+            AccessNetworkConstants.AccessNetworkType.UTRAN, "3G",
+            AccessNetworkConstants.AccessNetworkType.GERAN, "2G"
+    );
+
     /**
      * This method returns Allowed cellular RAT for IMS
      *
-     * @param accessNetwork , netCapability : EUTRAN / NGRAN / UTRAN/ GERAN
+     * @param accessNetwork : (EUTRAN, NGRAN, UTRAN, GERAN)
+     * @param netCapability : (ims, sos, mms, xcap, cbs)
      * @return : True or False based on configuration
      */
     boolean isAccessNetworkAllowed(int accessNetwork, int netCapability) {
 
-        // cases to be enhanced for different key items when added
-        if (netCapability == NetworkCapabilities.NET_CAPABILITY_IMS) {
-            if (mImsAllowedRats != null) {
-                for (String cellularRatType : mImsAllowedRats) {
-                    if ((cellularRatType.contains("LTE")
-                                    && accessNetwork
-                                            == AccessNetworkConstants.AccessNetworkType.EUTRAN)
-                            || (cellularRatType.contains("NR")
-                                    && accessNetwork
-                                            == AccessNetworkConstants.AccessNetworkType.NGRAN)
-                            || (cellularRatType.contains("3G")
-                                    && accessNetwork
-                                            == AccessNetworkConstants.AccessNetworkType.UTRAN)
-                            || (cellularRatType.contains("2G")
-                                    && accessNetwork
-                                            == AccessNetworkConstants.AccessNetworkType.GERAN)) {
-                        return true;
-                    }
+        switch (netCapability) {
+            case NetworkCapabilities.NET_CAPABILITY_EIMS:
+            case NetworkCapabilities.NET_CAPABILITY_IMS:
+                // cases to be enhanced for different key items when added
+                String ratName = sRatStringMatcher.get(accessNetwork);
+                if (mImsAllowedRats != null
+                        && ratName != null
+                        && Arrays.stream(mImsAllowedRats)
+                                .anyMatch(ratType -> TextUtils.equals(ratType, ratName))) {
+                    return true;
                 }
-            }
+                break;
+            case NetworkCapabilities.NET_CAPABILITY_XCAP:
+                return mQnsXcapSupportedAccessNetworkTypes != null
+                        && Arrays.stream(mQnsXcapSupportedAccessNetworkTypes)
+                                .anyMatch(xcapAccessNetwork -> accessNetwork == xcapAccessNetwork);
+            default:
+                return false;
         }
         return false;
     }
@@ -2515,7 +2500,7 @@ class QnsCarrierConfigManager {
      * on does not allow ims pdn.
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
+     * True / False
      */
     boolean allowImsOverIwlanCellularLimitedCase() {
         return mIsAllowImsOverIwlanCellularLimitedCase;
@@ -2541,11 +2526,19 @@ class QnsCarrierConfigManager {
     }
 
     /**
+     * This method returns the wait timer in milliseconds that VoWiFi registration in VoWiFi
+     * activation process
+     */
+    int getVowifiRegistrationTimerForVowifiActivation() {
+        return mVowifiRegistrationTimerForVowifiActivation;
+    }
+
+    /**
      * This method returns whether the IMS Registration state option is added when reporting a
      * qualified Wi-Fi network for network capabilities other than ims.
      *
      * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
+     * True / False
      */
     int getRatPreference(int netCapability) {
         switch (netCapability) {
@@ -2562,67 +2555,19 @@ class QnsCarrierConfigManager {
     }
 
     /**
-     * This method returns whether the network capability check roaming condition with International
-     * Roaming or not.
-     *
-     * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
-     */
-    boolean needToCheckInternationalRoaming(int netCapability) {
-        if (mApnTypesInternationalRoamingCheck == null
-                || mApnTypesInternationalRoamingCheck.length == 0) {
-            return false;
-        }
-
-        return QnsUtils.getNetCapabilitiesFromApnTypesString(mApnTypesInternationalRoamingCheck)
-                .stream()
-                .mapToInt(netCapabilityFromApn -> netCapabilityFromApn)
-                .anyMatch(netCapabilityFromApn -> netCapabilityFromApn == netCapability);
-    }
-
-    /**
-     * This method returns whether input plmn needs to be regarded as international roaming or not.
-     *
-     * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
-     */
-    boolean isDefinedInternationalRoamingPlmn(String plmn) {
-        if (mPlmnsRegardedAsInternationalRoaming != null
-                && mPlmnsRegardedAsInternationalRoaming.length > 0) {
-            for (String configuredPlmn : mPlmnsRegardedAsInternationalRoaming) {
-                Log.d(
-                        mLogTag,
-                        "isDefinedInternationalRoamingPlmn"
-                                + configuredPlmn
-                                + " is match with "
-                                + plmn);
-                if (configuredPlmn.length() == 3 && plmn.startsWith(configuredPlmn)) {
-                    return true;
-                } else if (configuredPlmn.length() > 4 && configuredPlmn.length() <= 6) {
-                    if ((Integer.valueOf(configuredPlmn.substring(0, 3))
-                                    .equals(Integer.valueOf(plmn.substring(0, 3))))
-                            && (Integer.valueOf(configuredPlmn.substring(3)))
-                                    .equals(Integer.valueOf(plmn.substring(3)))) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
      * This method returns the rtt check server address config as per operator requirement
      *
-     * @return : Based on carrier config settings of operator . By default to be made empty to
-     *     disable the feature.
+     * @return Based on carrier config settings of operator. By default, to be made empty to
+     * disable the feature.
      */
     String getWlanRttServerAddressConfig() {
         String[] ping_address = getWlanRttPingConfigs();
 
         if (ping_address != null && ping_address[0] != null && !ping_address[0].isEmpty()) {
             return ping_address[0];
-        } else return null;
+        } else {
+            return null;
+        }
     }
 
     /**
@@ -2657,7 +2602,9 @@ class QnsCarrierConfigManager {
                 && !rtt_hyst_fallback_timer[0].isEmpty()
                 && rtt_hyst_fallback_timer[6] != null) {
             return Integer.parseInt(rtt_hyst_fallback_timer[6]);
-        } else return 0;
+        } else {
+            return 0;
+        }
     }
 
     private String[] getWlanRttPingConfigs() {
@@ -2673,7 +2620,7 @@ class QnsCarrierConfigManager {
      *
      * @param netCapability : (ims,sos,mms,xcap,cbs)
      * @return :
-     *     <NetworkCapability_SupportforFallback>:<retry_count>:<retry_timer>:<max_fallback_count>
+     * <NetworkCapability_SupportForFallback>:<retry_count>:<retry_timer>:<max_fallback_count>
      */
     int[] getInitialDataConnectionFallbackConfig(int netCapability) {
 
@@ -2757,30 +2704,17 @@ class QnsCarrierConfigManager {
     }
 
     /**
-     * This method returns whether input plmn needs to be regarded as domestic roaming or not.
+     * Get the Sip Dialog Session policy when the Sip Dialog State is active. This Sip Dialog
+     * Session policy is applied when there is no calling in the subscription, and when the device
+     * is in a calling state, the calling policy is used first.
      *
-     * @return : Based on Carrier Config Settings based on operator requirement possible values:
-     *     True / False
+     * @return 0: {@code QnsConstants#SIP_DIALOG_SESSION_POLICY_NONE} not Applied. The default value
+     * for this key. 1: {@code QnsConstants#SIP_DIALOG_SESSION_POLICY_FOLLOW_VOICE_CALL} apply voice
+     * call policy. 2: {@code QnsConstants#SIP_DIALOG_SESSION_POLICY_FOLLOW_VIDEO_CALL}  apply video
+     * call policy.
      */
-    boolean isDefinedDomesticRoamingPlmn(String plmn) {
-        if (mPlmnsRegardedAsDomesticRoaming != null && mPlmnsRegardedAsDomesticRoaming.length > 0) {
-            for (String configuredPlmn : mPlmnsRegardedAsDomesticRoaming) {
-                Log.d(
-                        mLogTag,
-                        "isDefinedDomesticRoamingPlmn" + configuredPlmn + " is match with " + plmn);
-                if (configuredPlmn.length() == 3 && plmn.startsWith(configuredPlmn)) {
-                    return true;
-                } else if (configuredPlmn.length() > 4 && configuredPlmn.length() <= 6) {
-                    if ((Integer.valueOf(configuredPlmn.substring(0, 3))
-                                    .equals(Integer.valueOf(plmn.substring(0, 3))))
-                            && (Integer.valueOf(configuredPlmn.substring(3)))
-                                    .equals(Integer.valueOf(plmn.substring(3)))) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+    @QnsConstants.QnsSipDialogSessionPolicy int getSipDialogSessionPolicy() {
+        return mSipDialogSessionPolicy;
     }
 
     static class QnsConfigArray {
@@ -2838,10 +2772,10 @@ class QnsCarrierConfigManager {
         /** RTP packet loss rate in percentage */
         final int mPktLossRate;
 
-        /** Time interval of RTP packet loss rate */
+        /** Time interval(milliseconds) of RTP packet loss rate */
         final int mPktLossTime;
 
-        /** No RTP interval in seconds */
+        /** No RTP interval in milliseconds */
         final int mNoRtpInterval;
 
         RtpMetricsConfig(int jitter, int pktLossRate, int pktLossTime, int noRtpInterval) {
@@ -2864,5 +2798,10 @@ class QnsCarrierConfigManager {
                     + mNoRtpInterval
                     + '}';
         }
+    }
+
+    @VisibleForTesting
+    QnsCarrierAnspSupportConfig getQnsCarrierAnspSupportConfig() {
+        return mAnspConfigMgr;
     }
 }

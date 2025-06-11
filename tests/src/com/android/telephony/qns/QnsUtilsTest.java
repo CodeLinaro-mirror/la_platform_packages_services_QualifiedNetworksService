@@ -16,8 +16,6 @@
 
 package com.android.telephony.qns;
 
-import static com.android.dx.mockito.inline.extended.ExtendedMockito.mockitoSession;
-
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -26,33 +24,24 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
-import android.content.Context;
 import android.net.NetworkCapabilities;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
 import android.telephony.ServiceState;
-import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
 
-import androidx.test.core.app.ApplicationProvider;
-
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
-import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.mockito.MockitoSession;
-import org.mockito.quality.Strictness;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -60,7 +49,7 @@ import java.util.List;
 import java.util.Set;
 
 @RunWith(JUnit4.class)
-public class QnsUtilsTest {
+public class QnsUtilsTest extends QnsTest {
 
     private static final String HANDOVER_POLICY_1 =
             "source=GERAN|UTRAN|NGRAN, target=IWLAN, type=disallowed,"
@@ -70,30 +59,17 @@ public class QnsUtilsTest {
                     + " capabilities=IMS|eims|MMS|cbs|xcap";
     private static final String FALLBACK_RULE0 = "cause=321~378|1503, time=60000, preference=cell";
     private static final String FALLBACK_RULE1 = "cause=232|267|350~380|1503, time=90000";
-
-    @Mock Context mContext;
-    @Mock SubscriptionManager mSubscriptionManager;
-    @Mock TelephonyManager mTelephonyManager;
-    @Mock SubscriptionInfo mSubscriptionInfo;
-    @Mock CarrierConfigManager mCarrierConfigManager;
-    @Mock QnsImsManager mImsManager;
-    @Mock QnsProvisioningListener mQnsProvisioningListener;
     PersistableBundle mTestBundle;
 
     @Before
-    public void setup() {
+    public void setup() throws Exception {
         MockitoAnnotations.initMocks(this);
-        mContext = spy(ApplicationProvider.getApplicationContext());
+        super.setUp();
         mTestBundle = new PersistableBundle();
-        when(mContext.getSystemService(SubscriptionManager.class)).thenReturn(mSubscriptionManager);
-        when(mContext.getSystemService(CarrierConfigManager.class))
-                .thenReturn(mCarrierConfigManager);
-        when(mContext.getSystemService(TelephonyManager.class)).thenReturn(mTelephonyManager);
-        when(mTelephonyManager.createForSubscriptionId(anyInt())).thenReturn(mTelephonyManager);
-        doReturn(mSubscriptionInfo, mSubscriptionInfo, null)
-                .when(mSubscriptionManager)
+        doReturn(mMockSubscriptionInfo, mMockSubscriptionInfo, null)
+                .when(mMockSubscriptionManager)
                 .getActiveSubscriptionInfoForSimSlotIndex(anyInt());
-        doReturn(2, 1).when(mSubscriptionInfo).getSubscriptionId();
+        doReturn(2, 1).when(mMockSubscriptionInfo).getSubscriptionId();
     }
 
     @Test
@@ -137,9 +113,10 @@ public class QnsUtilsTest {
 
     @Test
     public void testGetSubId() {
-        assertEquals(2, QnsUtils.getSubId(mContext, 0));
-        assertEquals(1, QnsUtils.getSubId(mContext, 0));
-        assertEquals(SubscriptionManager.INVALID_SUBSCRIPTION_ID, QnsUtils.getSubId(mContext, 0));
+        assertEquals(2, QnsUtils.getSubId(sMockContext, 0));
+        assertEquals(1, QnsUtils.getSubId(sMockContext, 0));
+        assertEquals(
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID, QnsUtils.getSubId(sMockContext, 0));
     }
 
     @Ignore(value = "Static implementation of SubscriptionManager")
@@ -158,94 +135,73 @@ public class QnsUtilsTest {
 
     @Test
     public void testIsCrossSimCallingEnabled() {
-        when(mImsManager.isCrossSimCallingEnabled()).thenReturn(true, false);
-        MockitoSession mockitoSession =
-                mockitoSession()
-                        .mockStatic(QnsImsManager.class)
-                        .strictness(Strictness.LENIENT)
-                        .startMocking();
-        try {
-            when(QnsImsManager.getInstance(mContext, 0)).thenReturn(mImsManager);
-            assertTrue(QnsUtils.isCrossSimCallingEnabled(mContext, 0));
-            assertFalse(QnsUtils.isCrossSimCallingEnabled(mContext, 0));
-
-        } finally {
-            mockitoSession.finishMocking();
-        }
+        when(mMockQnsImsManager.isCrossSimCallingEnabled()).thenReturn(true, false);
+        assertTrue(QnsUtils.isCrossSimCallingEnabled(mMockQnsImsManager));
+        assertFalse(QnsUtils.isCrossSimCallingEnabled(mMockQnsImsManager));
     }
 
     @Test
     public void testIsWfcEnabled_Home() {
-        when(mImsManager.isWfcEnabledByPlatform()).thenReturn(true, false, true);
-        when(mImsManager.isWfcEnabledByUser()).thenReturn(true, true, false, true);
-        when(mImsManager.isWfcProvisionedOnDevice()).thenReturn(true, true, true, false);
-        MockitoSession mockitoSession =
-                mockitoSession()
-                        .mockStatic(QnsImsManager.class)
-                        .strictness(Strictness.LENIENT)
-                        .startMocking();
-        try {
-            when(QnsImsManager.getInstance(mContext, 0)).thenReturn(mImsManager);
-            assertTrue(QnsUtils.isWfcEnabled(mContext, 0, false)); // all OK
-            assertFalse(QnsUtils.isWfcEnabled(mContext, 0, false)); // wfc disabled by platform
-            assertFalse(QnsUtils.isWfcEnabled(mContext, 0, false)); // wfc disabled by user
-            assertFalse(QnsUtils.isWfcEnabled(mContext, 0, false)); // wfc provisioning false
-        } finally {
-            mockitoSession.finishMocking();
-        }
+        when(mMockQnsImsManager.isWfcEnabledByPlatform()).thenReturn(true, false, true);
+        when(mMockQnsImsManager.isWfcEnabledByUser()).thenReturn(true, true, false, true);
+        when(mMockQnsImsManager.isWfcProvisionedOnDevice()).thenReturn(true, true, true, false);
+        assertTrue(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager, mMockQnsProvisioningListener, false)); // all OK
+        assertFalse(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager,
+                        mMockQnsProvisioningListener,
+                        false)); // wfc disabled by platform
+        assertFalse(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager,
+                        mMockQnsProvisioningListener,
+                        false)); // wfc disabled by user
+        assertFalse(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager,
+                        mMockQnsProvisioningListener,
+                        false)); // wfc provisioning false
     }
 
     @Test
     public void testIsWfcEnabled_Roaming() {
-        when(mImsManager.isWfcEnabledByPlatform()).thenReturn(true);
-        when(mImsManager.isWfcEnabledByUser()).thenReturn(true);
-        when(mImsManager.isWfcProvisionedOnDevice()).thenReturn(true);
+        when(mMockQnsImsManager.isWfcEnabledByPlatform()).thenReturn(true);
+        when(mMockQnsImsManager.isWfcEnabledByUser()).thenReturn(true);
+        when(mMockQnsImsManager.isWfcProvisionedOnDevice()).thenReturn(true);
 
-        when(mImsManager.isWfcRoamingEnabledByUser()).thenReturn(true, true, false, true);
-        when(mQnsProvisioningListener.getLastProvisioningWfcRoamingEnagledInfo())
+        when(mMockQnsImsManager.isWfcRoamingEnabledByUser()).thenReturn(true, true, false, true);
+        when(mMockQnsProvisioningListener.getLastProvisioningWfcRoamingEnabledInfo())
                 .thenReturn(true, true, false);
-        MockitoSession mockitoSession =
-                mockitoSession()
-                        .mockStatic(QnsImsManager.class)
-                        .mockStatic(QnsProvisioningListener.class)
-                        .strictness(Strictness.LENIENT)
-                        .startMocking();
-        try {
-            when(QnsImsManager.getInstance(mContext, 0)).thenReturn(mImsManager);
-            when(QnsProvisioningListener.getInstance(mContext, 0))
-                    .thenReturn(mQnsProvisioningListener);
-
-            assertTrue(QnsUtils.isWfcEnabled(mContext, 0, true)); // exception
-            assertTrue(QnsUtils.isWfcEnabled(mContext, 0, true)); // all OK
-            assertFalse(QnsUtils.isWfcEnabled(mContext, 0, true)); // wfc roaming disabled by user
-            assertFalse(
-                    QnsUtils.isWfcEnabled(mContext, 0, true)); // wfc roaming provisioning is false
-
-        } finally {
-            mockitoSession.finishMocking();
-        }
+        assertTrue(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager, mMockQnsProvisioningListener, true)); // exception
+        assertTrue(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager, mMockQnsProvisioningListener, true)); // all OK
+        assertFalse(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager,
+                        mMockQnsProvisioningListener,
+                        true)); // wfc roaming disabled by user
+        assertFalse(
+                QnsUtils.isWfcEnabled(
+                        mMockQnsImsManager,
+                        mMockQnsProvisioningListener,
+                        true)); // wfc roaming provisioning is false
     }
 
     @Test
     public void testGetWfcMode() {
-        when(mImsManager.getWfcMode(true)).thenReturn(0, 1, 2);
-        when(mImsManager.getWfcMode(false)).thenReturn(0, 1, 2);
-        MockitoSession mockitoSession =
-                mockitoSession()
-                        .mockStatic(QnsImsManager.class)
-                        .strictness(Strictness.LENIENT)
-                        .startMocking();
-        try {
-            when(QnsImsManager.getInstance(mContext, 0)).thenReturn(mImsManager);
-            assertEquals(0, QnsUtils.getWfcMode(mContext, 0, true));
-            assertEquals(1, QnsUtils.getWfcMode(mContext, 0, true));
-            assertEquals(2, QnsUtils.getWfcMode(mContext, 0, true));
-            assertEquals(0, QnsUtils.getWfcMode(mContext, 0, false));
-            assertEquals(1, QnsUtils.getWfcMode(mContext, 0, false));
-            assertEquals(2, QnsUtils.getWfcMode(mContext, 0, false));
-        } finally {
-            mockitoSession.finishMocking();
-        }
+        when(mMockQnsImsManager.getWfcMode(true)).thenReturn(0, 1, 2);
+        when(mMockQnsImsManager.getWfcMode(false)).thenReturn(0, 1, 2);
+        assertEquals(0, QnsUtils.getWfcMode(mMockQnsImsManager, true));
+        assertEquals(1, QnsUtils.getWfcMode(mMockQnsImsManager, true));
+        assertEquals(2, QnsUtils.getWfcMode(mMockQnsImsManager, true));
+        assertEquals(0, QnsUtils.getWfcMode(mMockQnsImsManager, false));
+        assertEquals(1, QnsUtils.getWfcMode(mMockQnsImsManager, false));
+        assertEquals(2, QnsUtils.getWfcMode(mMockQnsImsManager, false));
     }
 
     @Test
@@ -287,28 +243,26 @@ public class QnsUtilsTest {
     @Test
     public void testGetConfig() {
         createTestBundle();
-        doReturn(mTestBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+        doReturn(mTestBundle).when(mMockCarrierConfigManager).getConfigForSubId(anyInt());
         int[] defaultIntArray = new int[] {1, 2};
         int[] defaultNoVopsArray = new int[] {1, 0};
-        int[] defaultRtpMetricsIntArray = new int[] {150, 50, 10000, 3000};
         int[] defaultWwanHystTimerIntArray = new int[] {50000, 50000, 50000};
         int[] defaultWlanHystTimerIntArray = new int[] {50000, 50000, 50000};
         int[] defaultNonImsWwanHystTimerIntArray = new int[] {50000, 50000};
         int[] defaultNonImsWlanHystTimerIntArray = new int[] {50000, 50000};
-        int[] defaultWaitingTimetIntArray = new int[] {45000, 45000};
+        int[] defaultWaitingTimerIntArray = new int[] {45000, 45000};
         int[] defaultIwlanMaxHoCountAndFallback = new int[] {3, 1};
         String defaultString = "www.test.com,3,200,32,50,20000,10000";
         String[] defaultStringArray = new String[] {"LTE", "UMTS"};
         String[] defaultGapOffsetStringArray =
                 new String[] {"eutran:rsrp:-5", "ngran:ssrsp:-2", "utran:rscp:-3"};
+        String[] defaultHysteresisDbLevelStringArray =
+                new String[] {"eutran:rsrp:1", "ngran:ssrsp:2", "utran:rscp:5"};
         String[] defaultHandoverPolicyArray = new String[] {HANDOVER_POLICY_1, HANDOVER_POLICY_2};
         String[] fallbackWwanRuleWithImsUnregistered =
                 new String[] {FALLBACK_RULE0, FALLBACK_RULE1};
         String[] fallbackWwanRuleWithImsHoRegisterFail =
                 new String[] {FALLBACK_RULE1, FALLBACK_RULE0};
-        String[] apnTypesForInternationalRoamingcheck = new String[] {"ims", "emergency"};
-        String[] plmnsToBeInternationalRoaming = new String[] {"313200", "233", "37809"};
-        String[] plmnsToBeDomesticRoaming = new String[] {"313200", "233", "37707"};
         String[] defaultFallbackConfigInitialDataConnection =
                 new String[] {"ims:2:30000:60000:5", "mms:1:10000:5000:2"};
 
@@ -373,6 +327,14 @@ public class QnsUtilsTest {
                 QnsUtils.getConfig(
                         mTestBundle, null, QnsCarrierConfigManager.KEY_BLOCK_IPV6_ONLY_WIFI_BOOL));
         assertEquals(
+                QnsConstants.SIP_DIALOG_SESSION_POLICY_FOLLOW_VOICE_CALL,
+                (int)
+                        QnsUtils.getConfig(
+                                mTestBundle,
+                                null,
+                                QnsCarrierConfigManager
+                                        .KEY_QNS_CELLULAR_SS_THRESHOLDBACKHAUL_TIMER_MS_INT));
+        assertEquals(
                 1,
                 (int)
                         QnsUtils.getConfig(
@@ -402,13 +364,14 @@ public class QnsUtilsTest {
                                 mTestBundle,
                                 null,
                                 QnsCarrierConfigManager.KEY_QNS_MMS_TRANSPORT_TYPE_INT));
-        assertEquals(
-                1,
-                (int)
-                        QnsUtils.getConfig(
-                                mTestBundle,
-                                null,
-                                QnsCarrierConfigManager.KEY_QNS_XCAP_TRANSPORT_TYPE_INT));
+        assertArrayEquals(
+                new int[] {
+                        AccessNetworkConstants.AccessNetworkType.IWLAN,
+                },
+                QnsUtils.getConfig(
+                        mTestBundle,
+                        null,
+                        CarrierConfigManager.ImsSs.KEY_XCAP_OVER_UT_SUPPORTED_RATS_INT_ARRAY));
         assertEquals(
                 1,
                 (int)
@@ -459,6 +422,22 @@ public class QnsUtilsTest {
                                 null,
                                 QnsCarrierConfigManager
                                         .KEY_QNS_IMS_NETWORK_ENABLE_HO_HYSTERESIS_TIMER_INT));
+        assertEquals(
+                3000 /* test value */,
+                (int)
+                        QnsUtils.getConfig(
+                                mTestBundle,
+                                null,
+                                QnsCarrierConfigManager
+                                        .KEY_QNS_MEDIA_THRESHOLD_RTP_PACKET_LOSS_TIME_MILLIS_INT));
+        assertEquals(
+                2000 /* test value */,
+                (int)
+                        QnsUtils.getConfig(
+                                mTestBundle,
+                                null,
+                                QnsCarrierConfigManager
+                                        .KEY_MINIMUM_HANDOVER_GUARDING_TIMER_MS_INT));
         assertArrayEquals(
                 defaultIwlanMaxHoCountAndFallback,
                 QnsUtils.getConfig(
@@ -491,18 +470,14 @@ public class QnsUtilsTest {
                         null,
                         QnsCarrierConfigManager.KEY_NON_IMS_WLAN_HYSTERESIS_TIMER_MS_INT_ARRAY));
         assertArrayEquals(
-                defaultRtpMetricsIntArray,
-                QnsUtils.getConfig(
-                        mTestBundle, null, QnsCarrierConfigManager.KEY_QNS_RTP_METRICS_INT_ARRAY));
-        assertArrayEquals(
-                defaultWaitingTimetIntArray,
+                defaultWaitingTimerIntArray,
                 QnsUtils.getConfig(
                         mTestBundle,
                         null,
                         QnsCarrierConfigManager
                                 .KEY_WAITING_TIME_FOR_PREFERRED_TRANSPORT_WHEN_POWER_ON_INT_ARRAY));
         assertArrayEquals(
-                defaultWaitingTimetIntArray,
+                defaultWaitingTimerIntArray,
                 QnsUtils.getConfig(
                         mTestBundle,
                         null,
@@ -542,6 +517,13 @@ public class QnsUtilsTest {
                         QnsCarrierConfigManager
                                 .KEY_QNS_ROVEIN_THRESHOLD_GAP_WITH_GUARD_TIMER_STRING_ARRAY));
         assertArrayEquals(
+                defaultHysteresisDbLevelStringArray,
+                QnsUtils.getConfig(
+                        mTestBundle,
+                        null,
+                        QnsCarrierConfigManager
+                                .KEY_QNS_CELLULAR_SIGNAL_STRENGTH_HYSTERESIS_DB_STRING_ARRAY));
+        assertArrayEquals(
                 defaultHandoverPolicyArray,
                 QnsUtils.getConfig(
                         mTestBundle,
@@ -561,27 +543,6 @@ public class QnsUtilsTest {
                         null,
                         QnsCarrierConfigManager
                                 .KEY_QNS_FALLBACK_WWAN_IMS_HO_REGISTER_FAIL_REASON_STRING_ARRAY));
-        assertArrayEquals(
-                apnTypesForInternationalRoamingcheck,
-                QnsUtils.getConfig(
-                        mTestBundle,
-                        null,
-                        QnsCarrierConfigManager
-                                .KEY_APN_TYPES_WITH_INTERNATIONAL_ROAMING_CONDITION_STRING_ARRAY));
-        assertArrayEquals(
-                plmnsToBeInternationalRoaming,
-                QnsUtils.getConfig(
-                        mTestBundle,
-                        null,
-                        QnsCarrierConfigManager
-                                .KEY_PLMN_LIST_REGARDED_AS_INTERNATIONAL_ROAMING_STRING_ARRAY));
-        assertArrayEquals(
-                plmnsToBeDomesticRoaming,
-                QnsUtils.getConfig(
-                        mTestBundle,
-                        null,
-                        QnsCarrierConfigManager
-                                .KEY_PLMN_LIST_REGARDED_AS_DOMESTIC_ROAMING_STRING_ARRAY));
         assertArrayEquals(
                 defaultFallbackConfigInitialDataConnection,
                 QnsUtils.getConfig(
@@ -625,12 +586,19 @@ public class QnsUtilsTest {
                 false);
         mTestBundle.putBoolean(QnsCarrierConfigManager.KEY_BLOCK_IPV6_ONLY_WIFI_BOOL, false);
         mTestBundle.putInt(
+                QnsCarrierConfigManager.KEY_SIP_DIALOG_SESSION_POLICY_INT,
+                QnsConstants.SIP_DIALOG_SESSION_POLICY_FOLLOW_VOICE_CALL);
+        mTestBundle.putInt(
                 QnsCarrierConfigManager.KEY_QNS_CELLULAR_SS_THRESHOLDBACKHAUL_TIMER_MS_INT, 1);
         mTestBundle.putInt(
                 QnsCarrierConfigManager.KEY_QNS_WIFI_RSSI_THRESHOLDBACKHAUL_TIMER_MS_INT, 1);
         mTestBundle.putInt(QnsCarrierConfigManager.KEY_QNS_IMS_TRANSPORT_TYPE_INT, 1);
         mTestBundle.putInt(QnsCarrierConfigManager.KEY_QNS_MMS_TRANSPORT_TYPE_INT, 1);
-        mTestBundle.putInt(QnsCarrierConfigManager.KEY_QNS_XCAP_TRANSPORT_TYPE_INT, 1);
+        mTestBundle.putIntArray(
+                CarrierConfigManager.ImsSs.KEY_XCAP_OVER_UT_SUPPORTED_RATS_INT_ARRAY,
+                new int[] {
+                        AccessNetworkConstants.AccessNetworkType.IWLAN,
+                });
         mTestBundle.putInt(QnsCarrierConfigManager.KEY_QNS_CBS_TRANSPORT_TYPE_INT, 1);
         mTestBundle.putInt(QnsCarrierConfigManager.KEY_QNS_SOS_TRANSPORT_TYPE_INT, 1);
         mTestBundle.putInt(QnsCarrierConfigManager.KEY_QNS_MMS_RAT_PREFERENCE_INT, 1);
@@ -640,6 +608,15 @@ public class QnsUtilsTest {
         mTestBundle.putInt(
                 QnsCarrierConfigManager.KEY_QNS_IMS_NETWORK_ENABLE_HO_HYSTERESIS_TIMER_INT,
                 QnsConstants.COVERAGE_HOME);
+        mTestBundle.putInt(
+                QnsCarrierConfigManager.KEY_QNS_MEDIA_THRESHOLD_RTP_PACKET_LOSS_TIME_MILLIS_INT,
+                3000);
+        mTestBundle.putInt(
+                QnsCarrierConfigManager.KEY_QNS_MEDIA_THRESHOLD_RTP_PACKET_LOSS_TIME_MILLIS_INT,
+                3000);
+        mTestBundle.putInt(
+                QnsCarrierConfigManager.KEY_MINIMUM_HANDOVER_GUARDING_TIMER_MS_INT,
+                2000);
         mTestBundle.putIntArray(
                 QnsCarrierConfigManager
                         .KEY_QNS_IN_CALL_ROVEIN_ALLOWED_COUNT_AND_FALLBACK_REASON_INT_ARRAY,
@@ -656,9 +633,6 @@ public class QnsUtilsTest {
         mTestBundle.putIntArray(
                 QnsCarrierConfigManager.KEY_NON_IMS_WLAN_HYSTERESIS_TIMER_MS_INT_ARRAY,
                 new int[] {50000, 50000});
-        mTestBundle.putIntArray(
-                QnsCarrierConfigManager.KEY_QNS_RTP_METRICS_INT_ARRAY,
-                new int[] {150, 50, 10000, 3000});
         mTestBundle.putIntArray(
                 QnsCarrierConfigManager
                         .KEY_WAITING_TIME_FOR_PREFERRED_TRANSPORT_WHEN_POWER_ON_INT_ARRAY,
@@ -695,26 +669,17 @@ public class QnsUtilsTest {
                         .KEY_QNS_FALLBACK_WWAN_IMS_HO_REGISTER_FAIL_REASON_STRING_ARRAY,
                 new String[] {FALLBACK_RULE1, FALLBACK_RULE0});
         mTestBundle.putStringArray(
-                QnsCarrierConfigManager
-                        .KEY_APN_TYPES_WITH_INTERNATIONAL_ROAMING_CONDITION_STRING_ARRAY,
-                new String[] {"ims", "emergency"});
-        mTestBundle.putStringArray(
-                QnsCarrierConfigManager
-                        .KEY_PLMN_LIST_REGARDED_AS_INTERNATIONAL_ROAMING_STRING_ARRAY,
-                new String[] {"313200", "233", "37809"});
-        mTestBundle.putStringArray(
-                QnsCarrierConfigManager.KEY_PLMN_LIST_REGARDED_AS_DOMESTIC_ROAMING_STRING_ARRAY,
-                new String[] {"313200", "233", "37707"});
-        mTestBundle.putStringArray(
                 QnsCarrierConfigManager.KEY_QNS_FALLBACK_ON_INITIAL_CONNECTION_FAILURE_STRING_ARRAY,
                 new String[] {"ims:2:30000:60000:5", "mms:1:10000:5000:2"});
+        mTestBundle.putStringArray(
+                QnsCarrierConfigManager.KEY_QNS_CELLULAR_SIGNAL_STRENGTH_HYSTERESIS_DB_STRING_ARRAY,
+                new String[] {"eutran:rsrp:1", "ngran:ssrsp:2", "utran:rscp:5"});
     }
 
     @Test
     public void testGetDefaultValueForKey() {
-        doReturn(null).when(mCarrierConfigManager).getConfigForSubId(anyInt());
-        doReturn(mTelephonyManager).when(mTelephonyManager).createForSubscriptionId(anyInt());
-        doReturn(1234).when(mTelephonyManager).getSimCarrierId();
+        doReturn(null).when(mMockCarrierConfigManager).getConfigForSubId(anyInt());
+        doReturn(1234).when(mMockTelephonyManager).getSimCarrierId();
         assertTrue(
                 QnsUtils.getConfig(
                         null,
@@ -776,6 +741,14 @@ public class QnsUtilsTest {
                 QnsUtils.getConfig(
                         null, null, QnsCarrierConfigManager.KEY_BLOCK_IPV6_ONLY_WIFI_BOOL));
         assertEquals(
+                QnsConstants.SIP_DIALOG_SESSION_POLICY_NONE,
+                (int)
+                        QnsUtils.getConfig(
+                                null,
+                                null,
+                                QnsCarrierConfigManager
+                                        .KEY_SIP_DIALOG_SESSION_POLICY_INT));
+        assertEquals(
                 QnsConstants.KEY_DEFAULT_VALUE,
                 (int)
                         QnsUtils.getConfig(
@@ -805,13 +778,6 @@ public class QnsUtilsTest {
                                 null,
                                 null,
                                 QnsCarrierConfigManager.KEY_QNS_MMS_TRANSPORT_TYPE_INT));
-        assertEquals(
-                QnsConstants.TRANSPORT_TYPE_ALLOWED_WWAN,
-                (int)
-                        QnsUtils.getConfig(
-                                null,
-                                null,
-                                QnsCarrierConfigManager.KEY_QNS_XCAP_TRANSPORT_TYPE_INT));
         assertEquals(
                 QnsConstants.TRANSPORT_TYPE_ALLOWED_WWAN,
                 (int)
@@ -862,6 +828,22 @@ public class QnsUtilsTest {
                                 null,
                                 QnsCarrierConfigManager
                                         .KEY_QNS_IMS_NETWORK_ENABLE_HO_HYSTERESIS_TIMER_INT));
+        assertEquals(
+                QnsConstants.KEY_DEFAULT_PACKET_LOSS_TIME_MILLIS,
+                (int)
+                        QnsUtils.getConfig(
+                                null,
+                                null,
+                                QnsCarrierConfigManager
+                                        .KEY_QNS_MEDIA_THRESHOLD_RTP_PACKET_LOSS_TIME_MILLIS_INT));
+        assertEquals(
+                QnsConstants.CONFIG_DEFAULT_MIN_HANDOVER_GUARDING_TIMER,
+                (int)
+                        QnsUtils.getConfig(
+                                null,
+                                null,
+                                QnsCarrierConfigManager
+                                        .KEY_MINIMUM_HANDOVER_GUARDING_TIMER_MS_INT));
         assertArrayEquals(
                 new int[] {QnsConstants.MAX_COUNT_INVALID, QnsConstants.FALLBACK_REASON_INVALID},
                 QnsUtils.getConfig(
@@ -902,15 +884,6 @@ public class QnsUtilsTest {
                         null,
                         QnsCarrierConfigManager.KEY_NON_IMS_WLAN_HYSTERESIS_TIMER_MS_INT_ARRAY));
         assertArrayEquals(
-                new int[] {
-                    QnsConstants.KEY_DEFAULT_JITTER,
-                    QnsConstants.KEY_DEFAULT_PACKET_LOSS_RATE,
-                    QnsConstants.KEY_DEFAULT_PACKET_LOSS_TIME_MILLIS,
-                    QnsConstants.KEY_DEFAULT_NO_RTP_INTERVAL_MILLIS
-                },
-                QnsUtils.getConfig(
-                        null, null, QnsCarrierConfigManager.KEY_QNS_RTP_METRICS_INT_ARRAY));
-        assertArrayEquals(
                 new int[] {QnsConstants.KEY_DEFAULT_VALUE, QnsConstants.KEY_DEFAULT_VALUE},
                 QnsUtils.getConfig(
                         null,
@@ -920,7 +893,7 @@ public class QnsUtilsTest {
         assertArrayEquals(
                 new int[] {
                     QnsConstants.KEY_DEFAULT_IWLAN_AVOID_TIME_LOW_RTP_QUALITY_MILLIS,
-                    QnsConstants.KEY_DEFAULT_VALUE
+                    QnsConstants.KEY_DEFAULT_WWAN_AVOID_TIME_LOW_RTP_QUALITY_MILLIS
                 },
                 QnsUtils.getConfig(
                         null,
@@ -940,6 +913,153 @@ public class QnsUtilsTest {
                         null,
                         null,
                         CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_SSRSRP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_SSRSRP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_IDLE_NGRAN_SSRSRP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_SSRSRP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_SSRSRP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VOICE_NGRAN_SSRSRP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_SSRSRP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_SSRSRP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VIDEO_NGRAN_SSRSRP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSRP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSRP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_IDLE_EUTRAN_RSRP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSRP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSRP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VOICE_EUTRAN_RSRP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSRP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSRP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VIDEO_EUTRAN_RSRP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSCP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSCP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_IDLE_UTRAN_RSCP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSCP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSCP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VOICE_UTRAN_RSCP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSCP_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_RSCP_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VIDEO_UTRAN_RSCP_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_GERAN_RSSI_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_GERAN_RSSI_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_IDLE_GERAN_RSSI_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_GERAN_RSSI_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_GERAN_RSSI_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VOICE_GERAN_RSSI_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_GERAN_RSSI_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_GERAN_RSSI_BAD,
+                        QnsCarrierConfigManager.QnsConfigArray.INVALID
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VIDEO_GERAN_RSSI_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_WIFI_RSSI_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_WIFI_RSSI_BAD
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_IDLE_WIFI_RSSI_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_WIFI_RSSI_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_WIFI_RSSI_BAD
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VOICE_WIFI_RSSI_INT_ARRAY));
+        assertArrayEquals(
+                new int[] {
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_WIFI_RSSI_GOOD,
+                        QnsConstants.KEY_DEFAULT_THRESHOLD_WIFI_RSSI_BAD
+                },
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierAnspSupportConfig.KEY_VIDEO_WIFI_RSSI_INT_ARRAY));
         assertEquals(
                 "",
                 QnsUtils.getConfig(
@@ -971,45 +1091,52 @@ public class QnsUtilsTest {
                         null,
                         QnsCarrierConfigManager
                                 .KEY_QNS_FALLBACK_ON_INITIAL_CONNECTION_FAILURE_STRING_ARRAY));
+        assertArrayEquals(
+                (String[]) null,
+                QnsUtils.getConfig(
+                        null,
+                        null,
+                        QnsCarrierConfigManager
+                                .KEY_QNS_CELLULAR_SIGNAL_STRENGTH_HYSTERESIS_DB_STRING_ARRAY));
     }
 
     @Test
     public void testGetConfigCarrierId() {
-        doReturn(null).when(mCarrierConfigManager).getConfigForSubId(anyInt());
-        doReturn(mTelephonyManager).when(mTelephonyManager).createForSubscriptionId(anyInt());
+        doReturn(null).when(mMockCarrierConfigManager).getConfigForSubId(anyInt());
         doReturn(TelephonyManager.UNKNOWN_CARRIER_ID, 1000, 1001, 1002)
-                .when(mTelephonyManager)
+                .when(mMockTelephonyManager)
                 .getSimCarrierId();
-        assertEquals(TelephonyManager.UNKNOWN_CARRIER_ID, QnsUtils.getConfigCarrierId(mContext, 0));
-        assertEquals(1000, QnsUtils.getConfigCarrierId(mContext, 1));
-        assertEquals(1001, QnsUtils.getConfigCarrierId(mContext, 0));
-        assertEquals(1002, QnsUtils.getConfigCarrierId(mContext, 0));
+        assertEquals(
+                TelephonyManager.UNKNOWN_CARRIER_ID, QnsUtils.getConfigCarrierId(sMockContext, 0));
+        assertEquals(1000, QnsUtils.getConfigCarrierId(sMockContext, 1));
+        assertEquals(1001, QnsUtils.getConfigCarrierId(sMockContext, 0));
+        assertEquals(1002, QnsUtils.getConfigCarrierId(sMockContext, 0));
     }
 
     @Test
     public void testIsWifiCallingAvailable() {
-        when(mTelephonyManager.isWifiCallingAvailable())
+        when(mMockTelephonyManager.isWifiCallingAvailable())
                 .thenReturn(false, true)
                 .thenThrow(new IllegalStateException("TestException"));
-        assertFalse(QnsUtils.isWifiCallingAvailable(mContext, 0));
-        assertTrue(QnsUtils.isWifiCallingAvailable(mContext, 0));
-        assertFalse(QnsUtils.isWifiCallingAvailable(mContext, 0)); // exception
+        assertFalse(QnsUtils.isWifiCallingAvailable(sMockContext, 0));
+        assertTrue(QnsUtils.isWifiCallingAvailable(sMockContext, 0));
+        assertFalse(QnsUtils.isWifiCallingAvailable(sMockContext, 0)); // exception
     }
 
     @Test
     public void testReadQnsDefaultConfigFromAssets_InvalidCarrierId() {
         assertNull(
                 QnsUtils.readQnsDefaultConfigFromAssets(
-                        mContext, TelephonyManager.UNKNOWN_CARRIER_ID));
+                        sMockContext, TelephonyManager.UNKNOWN_CARRIER_ID));
     }
 
     @Test
     public void testIsValidSlotIndex() {
-        when(mTelephonyManager.getActiveModemCount()).thenReturn(-1, 1, 2, 3);
-        assertFalse(QnsUtils.isValidSlotIndex(mContext, 0));
-        assertFalse(QnsUtils.isValidSlotIndex(mContext, 1));
-        assertTrue(QnsUtils.isValidSlotIndex(mContext, 1));
-        assertTrue(QnsUtils.isValidSlotIndex(mContext, 2));
+        when(mMockTelephonyManager.getActiveModemCount()).thenReturn(-1, 1, 2, 3);
+        assertFalse(QnsUtils.isValidSlotIndex(sMockContext, 0));
+        assertFalse(QnsUtils.isValidSlotIndex(sMockContext, 1));
+        assertTrue(QnsUtils.isValidSlotIndex(sMockContext, 1));
+        assertTrue(QnsUtils.isValidSlotIndex(sMockContext, 2));
     }
 
     @Test
@@ -1166,9 +1293,9 @@ public class QnsUtilsTest {
             String netCapabilityName = QnsUtils.getNameOfNetCapability(netCapability);
             int apnType = QnsUtils.getApnTypeFromNetCapability(netCapability);
             String apnTypeName = ApnSetting.getApnTypeString(apnType);
-            int netCapabilityFromApntype = QnsUtils.getNetCapabilityFromApnType(apnType);
+            int netCapabilityFromApnType = QnsUtils.getNetCapabilityFromApnType(apnType);
             String netCapabilityNameFromApnType =
-                    QnsUtils.getNameOfNetCapability(netCapabilityFromApntype);
+                    QnsUtils.getNameOfNetCapability(netCapabilityFromApnType);
             if (netCapability == NetworkCapabilities.NET_CAPABILITY_EIMS) {
                 assertEquals(netCapabilityName, "eims");
                 assertEquals(apnTypeName, "emergency");
@@ -1198,7 +1325,4 @@ public class QnsUtilsTest {
             assertTrue(result.contains(netCapability));
         }
     }
-
-    @After
-    public void tearDown() {}
 }
