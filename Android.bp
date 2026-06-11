@@ -17,11 +17,18 @@ package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
-genrule {
-    name: "statslog-qns-java-gen",
-    tools: ["stats-log-api-gen"],
-    cmd: "$(location stats-log-api-gen) --java $(out) --module qns --javaPackage com.android.telephony.qns.stats --javaClass QnsStatsLog --worksource",
-    out: ["com/android/telephony/qns/stats/QnsStatsLog.java"],
+java_stats_log_library {
+    name: "statslog-qns",
+    module_name: "qns",
+    package_name: "com.android.telephony.qns.stats",
+    class_name: "QnsStatsLog",
+    worksource_support: true,
+    sdk_version: "module_current",
+    libs: ["framework-statsd.stubs.module_lib"],
+    apex_available: [
+        "com.android.telephonycore",
+        "//apex_available:platform",
+    ],
 }
 
 android_app {
@@ -32,13 +39,13 @@ android_app {
     srcs: [
         "src/**/*.java",
         "src/**/I*.aidl",
-        ":statslog-qns-java-gen",
     ],
 
     static_libs: [
         "androidx.appcompat_appcompat",
         "androidx.browser_browser",
         "TelephonyStatsLib",
+        "statslog-qns",
     ],
 
     libs: [
@@ -80,7 +87,6 @@ android_test {
         "src/**/*.java",
         "src/**/I*.aidl",
         "tests/**/*.java",
-        ":statslog-qns-java-gen",
     ],
     libs: [
         "android.test.runner.stubs.system",
@@ -102,6 +108,7 @@ android_test {
         "truth",
         "testables",
         "TelephonyStatsLib",
+        "statslog-qns",
     ],
     jni_libs: [
         "libdexmakerjvmtiagent",
