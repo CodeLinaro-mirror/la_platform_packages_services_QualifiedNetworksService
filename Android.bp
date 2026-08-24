@@ -50,7 +50,6 @@ android_app {
 
     libs: [
         "telephony-common",
-        "ims-common",
         "framework-annotations-lib",
         "framework-connectivity.stubs.module_lib",
         "framework-wifi.stubs.module_lib",
@@ -91,7 +90,6 @@ android_test {
     libs: [
         "android.test.runner.stubs.system",
         "telephony-common",
-        "ims-common",
         "android.test.mock.stubs.system",
         "android.test.base.stubs.system",
     ],
